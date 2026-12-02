@@ -16,19 +16,19 @@
     "node": ">=24.0.0"
   },
   "dependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
     "jspdf": "^2.5.2",
     "jspdf-autotable": "^3.8.4",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "vite": "^6.0.3",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@types/react": "^18.3.1",
     "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.7.2",
-    "vite": "^6.0.3",
     "vitest": "^2.1.8"
   }
 }

@@ -3,9 +3,6 @@ services:
     name: friends-trip-expense-manager
     runtime: node
     plan: free
-    buildCommand: npm install && npm run build
-    startCommand: node server/index.js
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: NODE_ENV=production node server/index.js
     healthCheckPath: /api/health
-    envVars:
-      - key: NODE_ENV
-        value: production
