@@ -78,11 +78,21 @@ export interface DbHealthInfo {
   };
 }
 
+export interface AuthStatus {
+  authenticated: boolean;
+  manager: 'saptarsi' | 'krisanu' | null;
+  managerLabel: string | null;
+  saptarsiConfigured: boolean;
+  krisanuConfigured: boolean;
+  pinsConfigured: boolean;
+}
+
 export interface LoadResult {
   state: TripState;
   backend: 'sqlite' | 'indexeddb';
   dbInfo?: DbHealthInfo;
   recoveredFromLocal?: boolean;
+  pendingLocalRecovery?: boolean;
 }
 
 export function hasUserData(state: TripState): boolean {
@@ -136,7 +146,58 @@ function normalizeState(state: TripState): TripState {
   };
 }
 
-export async function loadInitialState(): Promise<LoadResult> {
+export async function fetchAuthStatus(): Promise<AuthStatus> {
+  try {
+    const res = await fetch('/api/auth/me', { cache: 'no-store' });
+    if (res.ok) {
+      return (await res.json()) as AuthStatus;
+    }
+  } catch {
+    // Offline fallback
+  }
+  return {
+    authenticated: false,
+    manager: null,
+    managerLabel: null,
+    saptarsiConfigured: false,
+    krisanuConfigured: false,
+    pinsConfigured: false,
+  };
+}
+
+export async function loginManager(
+  manager: 'saptarsi' | 'krisanu',
+  pin: string,
+): Promise<{ ok: boolean; status?: AuthStatus; error?: string }> {
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manager, pin }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      return { ok: false, error: data?.error || 'Sign-in failed' };
+    }
+    const status = await fetchAuthStatus();
+    return { ok: true, status };
+  } catch {
+    return { ok: false, error: 'Network error connecting to server.' };
+  }
+}
+
+export async function logoutManager(): Promise<AuthStatus> {
+  try {
+    await fetch('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // Ignore
+  }
+  return fetchAuthStatus();
+}
+
+export async function loadInitialState(
+  isAuthenticated = false,
+): Promise<LoadResult> {
   const localRaw = await readFromIndexedDB();
   const localState = localRaw && isValidTripState(localRaw) ? normalizeState(localRaw) : null;
 
@@ -147,13 +208,24 @@ export async function loadInitialState(): Promise<LoadResult> {
 
       // Protect browser IndexedDB if ephemeral server storage (e.g. Render Free) restarted blank
       if (shouldRecoverLocalOverServer(serverState, localState)) {
-        await persistState(localState);
+        if (isAuthenticated) {
+          const saved = await persistState(localState);
+          const health = await fetchDbHealth();
+          if (saved.backend === 'sqlite') {
+            return {
+              state: localState,
+              backend: 'sqlite',
+              dbInfo: health,
+              recoveredFromLocal: true,
+            };
+          }
+        }
         const health = await fetchDbHealth();
         return {
           state: localState,
           backend: 'sqlite',
           dbInfo: health,
-          recoveredFromLocal: true,
+          pendingLocalRecovery: true,
         };
       }
 
@@ -174,12 +246,13 @@ export async function loadInitialState(): Promise<LoadResult> {
   return { state: initial, backend: 'indexeddb' };
 }
 
-export async function persistState(state: TripState): Promise<'sqlite' | 'indexeddb'> {
+export async function persistState(
+  state: TripState,
+): Promise<{ backend: 'sqlite' | 'indexeddb' | 'unauthorized'; error?: string }> {
   const stamped: TripState = {
     ...state,
     updatedAt: new Date().toISOString(),
   };
-  await writeToIndexedDB(stamped);
 
   try {
     const res = await fetch('/api/state', {
@@ -187,13 +260,22 @@ export async function persistState(state: TripState): Promise<'sqlite' | 'indexe
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(stamped),
     });
+    if (res.status === 401) {
+      const errData = await res.json().catch(() => ({}));
+      return {
+        backend: 'unauthorized',
+        error: errData?.error || 'Manager sign-in required.',
+      };
+    }
     if (res.ok) {
-      return 'sqlite';
+      await writeToIndexedDB(stamped);
+      return { backend: 'sqlite' };
     }
   } catch {
-    // Keep IndexedDB save
+    // Offline fallback
   }
-  return 'indexeddb';
+  await writeToIndexedDB(stamped);
+  return { backend: 'indexeddb' };
 }
 
 export function isValidTripState(data: unknown): data is TripState {

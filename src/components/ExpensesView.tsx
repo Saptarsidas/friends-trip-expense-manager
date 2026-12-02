@@ -9,6 +9,7 @@ interface ExpensesViewProps {
   members: Member[];
   expenses: Expense[];
   summary: TripSummary;
+  canEdit: boolean;
   onAddExpense: (draft?: ExpenseDraft) => void;
   onEditExpense: (expense: Expense) => void;
   onDeleteExpense: (id: string) => void;
@@ -18,6 +19,7 @@ export function ExpensesView({
   members,
   expenses,
   summary,
+  canEdit,
   onAddExpense,
   onEditExpense,
   onDeleteExpense,
@@ -95,24 +97,26 @@ export function ExpensesView({
               Track real trip costs (Hotel booking, Room charges, Vehicle booking, Fuel, Driver, Tolls, etc.).
             </p>
           </div>
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn-blue btn-sm"
-              onClick={() => onAddExpense({ pool: 'Hotel' })}
-            >
-              <Plus size={15} aria-hidden="true" />
-              Hotel Expense
-            </button>
-            <button
-              type="button"
-              className="btn-purple btn-sm"
-              onClick={() => onAddExpense({ pool: 'Car' })}
-            >
-              <Plus size={15} aria-hidden="true" />
-              Car Expense
-            </button>
-          </div>
+          {canEdit && (
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn-blue btn-sm"
+                onClick={() => onAddExpense({ pool: 'Hotel' })}
+              >
+                <Plus size={15} aria-hidden="true" />
+                Hotel Expense
+              </button>
+              <button
+                type="button"
+                className="btn-purple btn-sm"
+                onClick={() => onAddExpense({ pool: 'Car' })}
+              >
+                <Plus size={15} aria-hidden="true" />
+                Car Expense
+              </button>
+            </div>
+          )}
         </div>
 
         <div
@@ -161,14 +165,16 @@ export function ExpensesView({
         {filtered.length === 0 ? (
           <div className="empty-state">
             <p>No actual expenses recorded yet.</p>
-            <button
-              type="button"
-              className="btn-primary btn-sm"
-              onClick={() => onAddExpense()}
-            >
-              <Plus size={14} aria-hidden="true" />
-              Add First Expense
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                onClick={() => onAddExpense()}
+              >
+                <Plus size={14} aria-hidden="true" />
+                Add First Expense
+              </button>
+            )}
           </div>
         ) : (
           <div
@@ -187,7 +193,7 @@ export function ExpensesView({
                   <th scope="col">Method</th>
                   <th scope="col">Date</th>
                   <th scope="col">Description</th>
-                  <th scope="col">Actions</th>
+                  {canEdit && <th scope="col">Actions</th>}
                 </tr>
               </thead>
               <tbody>
@@ -214,27 +220,29 @@ export function ExpensesView({
                       {exp.date}
                     </td>
                     <td data-label="Description">{exp.description || '—'}</td>
-                    <td data-label="Actions">
-                      <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          aria-label={`Edit expense ${exp.name}`}
-                          onClick={() => onEditExpense(exp)}
-                        >
-                          <Edit2 size={15} aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          style={{ color: 'var(--red)' }}
-                          aria-label={`Delete expense ${exp.name}`}
-                          onClick={() => onDeleteExpense(exp.id)}
-                        >
-                          <Trash2 size={15} aria-hidden="true" />
-                        </button>
-                      </div>
-                    </td>
+                    {canEdit && (
+                      <td data-label="Actions">
+                        <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label={`Edit expense ${exp.name}`}
+                            onClick={() => onEditExpense(exp)}
+                          >
+                            <Edit2 size={15} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ color: 'var(--red)' }}
+                            aria-label={`Delete expense ${exp.name}`}
+                            onClick={() => onDeleteExpense(exp.id)}
+                          >
+                            <Trash2 size={15} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

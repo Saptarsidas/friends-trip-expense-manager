@@ -27,6 +27,7 @@ db.exec(`
     hotel_per_person REAL NOT NULL,
     car_duration_days INTEGER NOT NULL,
     car_per_person REAL NOT NULL,
+    last_edited_by TEXT DEFAULT '',
     updated_at TEXT NOT NULL
   );
 
@@ -73,6 +74,12 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 `);
+
+try {
+  db.exec("ALTER TABLE trip_config ADD COLUMN last_edited_by TEXT DEFAULT ''");
+} catch {
+  // Column already exists
+}
 
 export function defaultState() {
   return {
@@ -205,6 +212,7 @@ export function getFullState() {
   return {
     version: 2,
     updatedAt: cfg.updated_at,
+    lastEditedBy: cfg.last_edited_by || undefined,
     config: {
       tripName: cfg.trip_name,
       hotelManagerId: cfg.hotel_manager_id,
@@ -231,8 +239,9 @@ export function saveFullState(state) {
     db.prepare(`
       INSERT INTO trip_config (
         id, trip_name, hotel_manager_id, car_manager_id,
-        hotel_duration_days, hotel_per_person, car_duration_days, car_per_person, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+        hotel_duration_days, hotel_per_person, car_duration_days, car_per_person,
+        last_edited_by, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         trip_name = excluded.trip_name,
         hotel_manager_id = excluded.hotel_manager_id,
@@ -241,6 +250,7 @@ export function saveFullState(state) {
         hotel_per_person = excluded.hotel_per_person,
         car_duration_days = excluded.car_duration_days,
         car_per_person = excluded.car_per_person,
+        last_edited_by = excluded.last_edited_by,
         updated_at = excluded.updated_at
     `).run(
       cfg.tripName || 'FRIENDS TRIP EXPENSE MANAGER',
@@ -250,6 +260,7 @@ export function saveFullState(state) {
       Number(cfg.hotelPerPerson) ?? 3000,
       Number(cfg.carDurationDays) || 4,
       Number(cfg.carPerPerson) ?? 2000,
+      state.lastEditedBy ?? '',
       updatedAt,
     );
 

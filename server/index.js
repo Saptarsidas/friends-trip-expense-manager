@@ -3,6 +3,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  buildClearCookieHeader,
+  buildSetCookieHeader,
+  checkLoginRateLimit,
+  clearFailedLogin,
+  createSessionToken,
+  getConfiguredPins,
+  recordFailedLogin,
+  verifyPin,
+  verifySessionFromRequest,
+} from './auth.js';
+import {
   DB_PATH,
   getFullState,
   getHealthStats,
@@ -35,12 +46,21 @@ function readJsonBody(req) {
   });
 }
 
-function sendJson(res, status, data) {
+function sendJson(res, status, data, extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   res.end(JSON.stringify(data));
+}
+
+function getClientIp(req) {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.length > 0) {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress ?? 'unknown';
 }
 
 const MIME_TYPES = {
@@ -87,21 +107,77 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, getHealthStats());
   }
 
-  if (urlPath === '/api/state' && req.method === 'GET') {
-    return sendJson(res, 200, getFullState());
+  // Auth Endpoints
+  if (urlPath === '/api/auth/me' && req.method === 'GET') {
+    const session = verifySessionFromRequest(req);
+    const pins = getConfiguredPins();
+    return sendJson(res, 200, {
+      authenticated: Boolean(session),
+      manager: session?.manager ?? null,
+      managerLabel: session?.label ?? null,
+      saptarsiConfigured: pins.saptarsiConfigured,
+      krisanuConfigured: pins.krisanuConfigured,
+      pinsConfigured: pins.anyConfigured,
+    });
   }
 
-  if (urlPath === '/api/state' && req.method === 'PUT') {
+  if (urlPath === '/api/auth/login' && req.method === 'POST') {
+    const ip = getClientIp(req);
+    const limit = checkLoginRateLimit(ip);
+    if (!limit.allowed) {
+      return sendJson(res, 429, {
+        error: `Too many failed attempts. Try again in ${limit.retryAfterSec}s.`,
+      });
+    }
+
     try {
       const body = await readJsonBody(req);
-      if (!isValidState(body)) {
-        return sendJson(res, 400, { error: 'Invalid trip state payload' });
+      const manager = body?.manager;
+      const pin = body?.pin;
+      const pins = getConfiguredPins();
+
+      if (manager !== 'saptarsi' && manager !== 'krisanu') {
+        return sendJson(res, 400, { error: 'Please select Saptarsi or Krisanu.' });
       }
-      const saved = saveFullState(body);
-      return sendJson(res, 200, saved);
+      if (
+        (manager === 'saptarsi' && !pins.saptarsiConfigured) ||
+        (manager === 'krisanu' && !pins.krisanuConfigured)
+      ) {
+        return sendJson(res, 503, {
+          error: `${manager === 'saptarsi' ? 'SAPTARSI_PIN' : 'KRISANU_PIN'} is not configured on the server environment yet.`,
+        });
+      }
+      if (!verifyPin(manager, pin)) {
+        recordFailedLogin(ip);
+        return sendJson(res, 401, { error: 'Incorrect PIN. Please try again.' });
+      }
+
+      clearFailedLogin(ip);
+      const token = createSessionToken(manager);
+      const label = manager === 'saptarsi' ? 'Saptarsi' : 'Krisanu';
+      return sendJson(
+        res,
+        200,
+        { authenticated: true, manager, managerLabel: label },
+        { 'Set-Cookie': buildSetCookieHeader(token, req) },
+      );
     } catch (err) {
-      return sendJson(res, 400, { error: err.message || 'Invalid JSON' });
+      return sendJson(res, 400, { error: err.message || 'Invalid login request' });
     }
+  }
+
+  if (urlPath === '/api/auth/logout' && req.method === 'POST') {
+    return sendJson(
+      res,
+      200,
+      { authenticated: false, manager: null, managerLabel: null },
+      { 'Set-Cookie': buildClearCookieHeader(req) },
+    );
+  }
+
+  // Read-only state & backup
+  if (urlPath === '/api/state' && req.method === 'GET') {
+    return sendJson(res, 200, getFullState());
   }
 
   if (urlPath === '/api/backup' && req.method === 'GET') {
@@ -113,13 +189,45 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify(state, null, 2));
   }
 
+  // Protected mutations (ONLY Saptarsi or Krisanu)
+  if (urlPath === '/api/state' && req.method === 'PUT') {
+    const session = verifySessionFromRequest(req);
+    if (!session) {
+      return sendJson(res, 401, {
+        error: 'Manager sign-in required (Only Saptarsi or Krisanu can modify data).',
+      });
+    }
+    try {
+      const body = await readJsonBody(req);
+      if (!isValidState(body)) {
+        return sendJson(res, 400, { error: 'Invalid trip state payload' });
+      }
+      const saved = saveFullState({
+        ...body,
+        lastEditedBy: session.label,
+      });
+      return sendJson(res, 200, saved);
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message || 'Invalid JSON' });
+    }
+  }
+
   if (urlPath === '/api/restore' && req.method === 'POST') {
+    const session = verifySessionFromRequest(req);
+    if (!session) {
+      return sendJson(res, 401, {
+        error: 'Manager sign-in required (Only Saptarsi or Krisanu can restore backups).',
+      });
+    }
     try {
       const body = await readJsonBody(req);
       if (!isValidState(body)) {
         return sendJson(res, 400, { error: 'Invalid backup file format' });
       }
-      const saved = saveFullState(body);
+      const saved = saveFullState({
+        ...body,
+        lastEditedBy: session.label,
+      });
       return sendJson(res, 200, saved);
     } catch (err) {
       return sendJson(res, 400, { error: err.message || 'Invalid JSON backup' });
@@ -131,6 +239,10 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   const stats = getHealthStats();
+  const pins = getConfiguredPins();
   console.log(`[server] Friends Trip Expense Manager running on http://localhost:${PORT}`);
   console.log(`[server] SQLite3 (${stats.sqliteVersion}) connected: ${DB_PATH}`);
+  console.log(
+    `[server] Manager PINs configured: Saptarsi=${pins.saptarsiConfigured}, Krisanu=${pins.krisanuConfigured}`,
+  );
 });

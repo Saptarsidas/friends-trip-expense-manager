@@ -82,6 +82,7 @@ export interface PersonalExpense {
 export interface TripState {
   version: number;
   updatedAt: string;
+  lastEditedBy?: string;
   config: TripConfig;
   members: Member[];
   transactions: Transaction[];

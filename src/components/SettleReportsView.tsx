@@ -30,6 +30,7 @@ interface SettleReportsViewProps {
   summary: TripSummary;
   storageBackend: 'sqlite' | 'indexeddb';
   dbInfo?: DbHealthInfo;
+  canEdit: boolean;
   onUpdateMembers: (members: Member[]) => void;
   onUpdateConfig: (config: TripConfig) => void;
   onRecordSettlementTransfer: (fromId: string, toId: string, amount: number) => void;
@@ -57,6 +58,7 @@ export function SettleReportsView({
   summary,
   storageBackend,
   dbInfo,
+  canEdit,
   onUpdateMembers,
   onUpdateConfig,
   onRecordSettlementTransfer,
@@ -331,16 +333,18 @@ export function SettleReportsView({
                       {formatINR(tr.amount, settleMode === 'actual')}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="btn-green btn-sm"
-                    onClick={() =>
-                      onRecordSettlementTransfer(tr.fromId, tr.toId, round2(tr.amount))
-                    }
-                  >
-                    <CheckCircle2 size={14} aria-hidden="true" />
-                    Mark Settled
-                  </button>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      className="btn-green btn-sm"
+                      onClick={() =>
+                        onRecordSettlementTransfer(tr.fromId, tr.toId, round2(tr.amount))
+                      }
+                    >
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                      Mark Settled
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -516,10 +520,11 @@ export function SettleReportsView({
               <input
                 id={`member-name-${m.id}`}
                 type="text"
+                readOnly={!canEdit}
                 value={m.name}
                 onChange={(e) => handleMemberNameChange(m.id, e.target.value)}
                 onBlur={(e) => {
-                  if (!e.target.value.trim()) {
+                  if (canEdit && !e.target.value.trim()) {
                     handleMemberNameChange(m.id, `Member ${idx + 1}`);
                   }
                 }}
@@ -535,6 +540,7 @@ export function SettleReportsView({
               id="cfg-hotel-pp"
               type="number"
               min="0"
+              readOnly={!canEdit}
               value={state.config.hotelPerPerson}
               onChange={(e) =>
                 onUpdateConfig({
@@ -550,6 +556,7 @@ export function SettleReportsView({
               id="cfg-car-pp"
               type="number"
               min="0"
+              readOnly={!canEdit}
               value={state.config.carPerPerson}
               onChange={(e) =>
                 onUpdateConfig({
@@ -598,35 +605,39 @@ export function SettleReportsView({
             Manual Backup (.json)
           </button>
 
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload size={16} aria-hidden="true" />
-            Restore Backup
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json,application/json"
-            className="visually-hidden"
-            onChange={handleRestoreFile}
-          />
+          {canEdit && (
+            <>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Upload size={16} aria-hidden="true" />
+                Restore Backup
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="visually-hidden"
+                onChange={handleRestoreFile}
+              />
 
-          <button type="button" className="btn-secondary" onClick={onLoadDemo}>
-            <Sparkles size={16} aria-hidden="true" />
-            Load Demo Data
-          </button>
+              <button type="button" className="btn-secondary" onClick={onLoadDemo}>
+                <Sparkles size={16} aria-hidden="true" />
+                Load Demo Data
+              </button>
 
-          <button
-            type="button"
-            className="btn-danger-outline"
-            onClick={() => setConfirmResetOpen(true)}
-          >
-            <RotateCcw size={16} aria-hidden="true" />
-            Reset All Data
-          </button>
+              <button
+                type="button"
+                className="btn-danger-outline"
+                onClick={() => setConfirmResetOpen(true)}
+              >
+                <RotateCcw size={16} aria-hidden="true" />
+                Reset All Data
+              </button>
+            </>
+          )}
         </div>
       </section>
 
@@ -666,6 +677,7 @@ export function SettleReportsView({
       <SaptarsiOnlySection
         summary={summary}
         personalExpenses={state.personalExpenses ?? []}
+        canEdit={canEdit}
         onAddPersonal={onAddPersonalExpense}
         onEditPersonal={onEditPersonalExpense}
         onDeletePersonal={onDeletePersonalExpense}

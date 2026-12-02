@@ -8,6 +8,7 @@ import { MethodBadge, PaymentStatusBadge } from './StatusBadge';
 interface CollectionsViewProps {
   summary: TripSummary;
   config: TripConfig;
+  canEdit: boolean;
   onQuickPay: (draft: TransactionDraft) => void;
   onMarkAllPoolPaid: (pool: 'Hotel' | 'Car', method: PaymentMethod) => void;
 }
@@ -23,6 +24,7 @@ function PoolCollectionSection({
   totalPending,
   captionId,
   accentClass,
+  canEdit,
   onPayClick,
   onMarkAllPaid,
 }: {
@@ -36,6 +38,7 @@ function PoolCollectionSection({
   totalPending: number;
   captionId: string;
   accentClass: 'hotel' | 'car';
+  canEdit: boolean;
   onPayClick: (row: PoolMemberSummary) => void;
   onMarkAllPaid: (method: PaymentMethod) => void;
 }) {
@@ -60,7 +63,7 @@ function PoolCollectionSection({
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
           <span className="badge badge-paid tabular">Collected: {formatINR(totalCollected)}</span>
           <span className="badge badge-pending tabular">Pending: {formatINR(totalPending)}</span>
-          {totalPending > 0 && (
+          {canEdit && totalPending > 0 && (
             <button
               type="button"
               className="btn-green btn-sm"
@@ -112,7 +115,7 @@ function PoolCollectionSection({
               <th scope="col">Method</th>
               <th scope="col">Payment Date</th>
               <th scope="col">Status</th>
-              <th scope="col">Action</th>
+              {canEdit && <th scope="col">Action</th>}
             </tr>
           </thead>
           <tbody>
@@ -149,18 +152,20 @@ function PoolCollectionSection({
                 <td data-label="Payment Status">
                   <PaymentStatusBadge status={row.status} />
                 </td>
-                <td data-label="Action">
-                  <button
-                    type="button"
-                    className={
-                      row.remaining > 0 ? 'btn-blue btn-sm' : 'btn-secondary btn-sm'
-                    }
-                    onClick={() => onPayClick(row)}
-                  >
-                    <Plus size={14} aria-hidden="true" />
-                    {row.remaining > 0 ? 'Pay' : 'Add'}
-                  </button>
-                </td>
+                {canEdit && (
+                  <td data-label="Action">
+                    <button
+                      type="button"
+                      className={
+                        row.remaining > 0 ? 'btn-blue btn-sm' : 'btn-secondary btn-sm'
+                      }
+                      onClick={() => onPayClick(row)}
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                      {row.remaining > 0 ? 'Pay' : 'Add'}
+                    </button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -173,6 +178,7 @@ function PoolCollectionSection({
 export function CollectionsView({
   summary,
   config,
+  canEdit,
   onQuickPay,
   onMarkAllPoolPaid,
 }: CollectionsViewProps) {
@@ -197,6 +203,7 @@ export function CollectionsView({
         totalPending={summary.totalHotelPending}
         captionId="hotel-collection-caption"
         accentClass="hotel"
+        canEdit={canEdit}
         onPayClick={(row) =>
           onQuickPay({
             senderId: row.member.id,
@@ -221,6 +228,7 @@ export function CollectionsView({
         totalPending={summary.totalCarPending}
         captionId="car-collection-caption"
         accentClass="car"
+        canEdit={canEdit}
         onPayClick={(row) =>
           onQuickPay({
             senderId: row.member.id,
@@ -243,24 +251,26 @@ export function CollectionsView({
               <strong style={{ color: 'var(--blue)' }}>Online (UPI / Bank)</strong> across both managers.
             </p>
           </div>
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn-purple btn-sm"
-              onClick={() => onQuickPay({ method: 'Cash', purpose: 'Hotel' })}
-            >
-              <Banknote size={15} aria-hidden="true" />
-              + Cash Entry
-            </button>
-            <button
-              type="button"
-              className="btn-blue btn-sm"
-              onClick={() => onQuickPay({ method: 'UPI', purpose: 'Car' })}
-            >
-              <Globe size={15} aria-hidden="true" />
-              + Online Entry
-            </button>
-          </div>
+          {canEdit && (
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn-purple btn-sm"
+                onClick={() => onQuickPay({ method: 'Cash', purpose: 'Hotel' })}
+              >
+                <Banknote size={15} aria-hidden="true" />
+                + Cash Entry
+              </button>
+              <button
+                type="button"
+                className="btn-blue btn-sm"
+                onClick={() => onQuickPay({ method: 'UPI', purpose: 'Car' })}
+              >
+                <Globe size={15} aria-hidden="true" />
+                + Online Entry
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="kpi-grid">

@@ -7,6 +7,7 @@ import { MethodBadge } from './StatusBadge';
 interface SaptarsiOnlySectionProps {
   summary: TripSummary;
   personalExpenses: PersonalExpense[];
+  canEdit: boolean;
   onAddPersonal: (draft?: PersonalExpenseDraft) => void;
   onEditPersonal: (exp: PersonalExpense) => void;
   onDeletePersonal: (id: string) => void;
@@ -15,6 +16,7 @@ interface SaptarsiOnlySectionProps {
 export function SaptarsiOnlySection({
   summary,
   personalExpenses,
+  canEdit,
   onAddPersonal,
   onEditPersonal,
   onDeletePersonal,
@@ -55,14 +57,16 @@ export function SaptarsiOnlySection({
             + Personal-only spend). Does not affect the other 6 friends.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn-blue btn-sm"
-          onClick={() => onAddPersonal()}
-        >
-          <Plus size={15} aria-hidden="true" />
-          Add Personal Expense
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            className="btn-blue btn-sm"
+            onClick={() => onAddPersonal()}
+          >
+            <Plus size={15} aria-hidden="true" />
+            Add Personal Expense
+          </button>
+        )}
       </div>
 
       <div className="kpi-grid" style={{ marginBottom: '1.15rem' }}>
@@ -144,7 +148,7 @@ export function SaptarsiOnlySection({
                 <th scope="col">Method</th>
                 <th scope="col">Date</th>
                 <th scope="col">Notes</th>
-                <th scope="col">Actions</th>
+                {canEdit && <th scope="col">Actions</th>}
               </tr>
             </thead>
             <tbody>
@@ -164,27 +168,29 @@ export function SaptarsiOnlySection({
                     {exp.date}
                   </td>
                   <td data-label="Notes">{exp.notes || '—'}</td>
-                  <td data-label="Actions">
-                    <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={`Edit personal expense ${exp.name}`}
-                        onClick={() => onEditPersonal(exp)}
-                      >
-                        <Edit2 size={15} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ color: 'var(--red)' }}
-                        aria-label={`Delete personal expense ${exp.name}`}
-                        onClick={() => onDeletePersonal(exp.id)}
-                      >
-                        <Trash2 size={15} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </td>
+                  {canEdit && (
+                    <td data-label="Actions">
+                      <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Edit personal expense ${exp.name}`}
+                          onClick={() => onEditPersonal(exp)}
+                        >
+                          <Edit2 size={15} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ color: 'var(--red)' }}
+                          aria-label={`Delete personal expense ${exp.name}`}
+                          onClick={() => onDeletePersonal(exp.id)}
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

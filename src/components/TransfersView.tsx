@@ -10,6 +10,7 @@ interface TransfersViewProps {
   config: TripConfig;
   transactions: Transaction[];
   summary: TripSummary;
+  canEdit: boolean;
   onAddTransfer: (draft?: TransactionDraft) => void;
   onEditTransfer: (tx: Transaction) => void;
   onDeleteTransfer: (id: string) => void;
@@ -20,6 +21,7 @@ export function TransfersView({
   config,
   transactions,
   summary,
+  canEdit,
   onAddTransfer,
   onEditTransfer,
   onDeleteTransfer,
@@ -129,14 +131,16 @@ export function TransfersView({
               Record every payment or transfer between friends. Transfers never count as new trip expenses.
             </p>
           </div>
-          <button
-            type="button"
-            className="btn-blue"
-            onClick={() => onAddTransfer()}
-          >
-            <Plus size={16} aria-hidden="true" />
-            Record Transfer
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              className="btn-blue"
+              onClick={() => onAddTransfer()}
+            >
+              <Plus size={16} aria-hidden="true" />
+              Record Transfer
+            </button>
+          )}
         </div>
 
         <div className="alert-banner alert-info">
@@ -280,14 +284,16 @@ export function TransfersView({
         {filteredTxs.length === 0 ? (
           <div className="empty-state">
             <p>No transfers match the selected filters yet.</p>
-            <button
-              type="button"
-              className="btn-blue btn-sm"
-              onClick={() => onAddTransfer()}
-            >
-              <Plus size={14} aria-hidden="true" />
-              Add First Transfer
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                className="btn-blue btn-sm"
+                onClick={() => onAddTransfer()}
+              >
+                <Plus size={14} aria-hidden="true" />
+                Add First Transfer
+              </button>
+            )}
           </div>
         ) : (
           <div
@@ -306,7 +312,7 @@ export function TransfersView({
                   <th scope="col">Date</th>
                   <th scope="col">Sender Pool Status</th>
                   <th scope="col">Notes / Ref</th>
-                  <th scope="col">Actions</th>
+                  {canEdit && <th scope="col">Actions</th>}
                 </tr>
               </thead>
               <tbody>
@@ -359,27 +365,29 @@ export function TransfersView({
                           )}
                         </div>
                       </td>
-                      <td data-label="Actions">
-                        <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            aria-label={`Edit transfer ${senderName} to ${receiverName}`}
-                            onClick={() => onEditTransfer(tx)}
-                          >
-                            <Edit2 size={15} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            style={{ color: 'var(--red)' }}
-                            aria-label={`Delete transfer ${senderName} to ${receiverName}`}
-                            onClick={() => onDeleteTransfer(tx.id)}
-                          >
-                            <Trash2 size={15} aria-hidden="true" />
-                          </button>
-                        </div>
-                      </td>
+                      {canEdit && (
+                        <td data-label="Actions">
+                          <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label={`Edit transfer ${senderName} to ${receiverName}`}
+                              onClick={() => onEditTransfer(tx)}
+                            >
+                              <Edit2 size={15} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ color: 'var(--red)' }}
+                              aria-label={`Delete transfer ${senderName} to ${receiverName}`}
+                              onClick={() => onDeleteTransfer(tx.id)}
+                            >
+                              <Trash2 size={15} aria-hidden="true" />
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

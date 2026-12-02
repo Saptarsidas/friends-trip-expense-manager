@@ -4,9 +4,12 @@ import {
   Calculator,
   Check,
   LayoutDashboard,
+  Lock,
+  LogOut,
   PiggyBank,
   Plus,
   Receipt,
+  ShieldCheck,
   Wallet,
 } from 'lucide-react';
 import type {
@@ -25,9 +28,12 @@ import {
   formatINR,
 } from './lib/calculations';
 import {
+  fetchAuthStatus,
   fetchDbHealth,
   loadInitialState,
+  logoutManager,
   persistState,
+  type AuthStatus,
   type DbHealthInfo,
 } from './lib/storage';
 import { DashboardView } from './components/DashboardView';
@@ -41,6 +47,7 @@ import {
   PersonalExpenseModal,
   type PersonalExpenseDraft,
 } from './components/PersonalExpenseModal';
+import { ManagerAuthModal } from './components/ManagerAuthModal';
 import { ModalDialog } from './components/ModalDialog';
 
 type NavTab = 'overview' | 'collections' | 'transfers' | 'expenses' | 'settle';
@@ -59,6 +66,15 @@ export function App() {
   const [storageBackend, setStorageBackend] = useState<'sqlite' | 'indexeddb'>('indexeddb');
   const [dbInfo, setDbInfo] = useState<DbHealthInfo | undefined>(undefined);
   const [saveLabel, setSaveLabel] = useState('Loading…');
+  const [auth, setAuth] = useState<AuthStatus>({
+    authenticated: false,
+    manager: null,
+    managerLabel: null,
+    saptarsiConfigured: false,
+    krisanuConfigured: false,
+    pinsConfigured: false,
+  });
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [toast, setToast] = useState('');
 
@@ -85,38 +101,84 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    loadInitialState().then((res) => {
+    fetchAuthStatus().then((authRes) => {
       if (!active) return;
-      setState(res.state);
-      setStorageBackend(res.backend);
-      setDbInfo(res.dbInfo);
-      setSaveLabel(res.backend === 'sqlite' ? 'Saved (SQLite3)' : 'Saved (Local DB)');
-      setLoaded(true);
-      if (res.recoveredFromLocal) {
-        notify('Restored saved local trip data to SQLite3 after server restart');
-      }
+      setAuth(authRes);
+      loadInitialState(authRes.authenticated).then((res) => {
+        if (!active) return;
+        setState(res.state);
+        setStorageBackend(res.backend);
+        setDbInfo(res.dbInfo);
+        setSaveLabel(res.backend === 'sqlite' ? 'Saved (SQLite3)' : 'Saved (Local DB)');
+        setLoaded(true);
+        if (res.recoveredFromLocal) {
+          notify('Restored saved local trip data to SQLite3 after server restart');
+        }
+      });
     });
     return () => {
       active = false;
     };
   }, [notify]);
 
-  const commitState = useCallback((updater: (prev: TripState) => TripState) => {
-    setState((prev) => {
-      const next = updater(prev);
-      setSaveLabel('Saving…');
-      persistState(next).then((backend) => {
-        setStorageBackend(backend);
-        setSaveLabel(backend === 'sqlite' ? 'Saved (SQLite3)' : 'Saved (Local DB)');
-        if (backend === 'sqlite') {
-          fetchDbHealth().then((info) => {
-            if (info) setDbInfo(info);
-          });
-        }
+  const canEdit = auth.authenticated;
+
+  const commitState = useCallback(
+    (updater: (prev: TripState) => TripState) => {
+      if (!auth.authenticated) {
+        setAuthModalOpen(true);
+        notify('Only Saptarsi or Krisanu can sign in to make changes');
+        return;
+      }
+      setState((prev) => {
+        const next = {
+          ...updater(prev),
+          lastEditedBy: auth.managerLabel ?? prev.lastEditedBy,
+        };
+        setSaveLabel('Saving…');
+        persistState(next).then((res) => {
+          if (res.backend === 'unauthorized') {
+            setAuth((a) => ({ ...a, authenticated: false, manager: null, managerLabel: null }));
+            setSaveLabel('Read-Only');
+            setAuthModalOpen(true);
+            notify(res.error || 'Session expired — please sign in again');
+            // Reload authoritative server state
+            loadInitialState(false).then((fresh) => setState(fresh.state));
+            return;
+          }
+          setStorageBackend(res.backend);
+          setSaveLabel(res.backend === 'sqlite' ? 'Saved (SQLite3)' : 'Saved (Local DB)');
+          if (res.backend === 'sqlite') {
+            fetchDbHealth().then((info) => {
+              if (info) setDbInfo(info);
+            });
+          }
+        });
+        return next;
       });
-      return next;
-    });
-  }, []);
+    },
+    [auth.authenticated, auth.managerLabel, notify],
+  );
+
+  const handleManagerAuthenticated = async (status: AuthStatus) => {
+    setAuth(status);
+    // Sync any pending local recovery or refresh from server
+    const res = await loadInitialState(status.authenticated);
+    setState(res.state);
+    setStorageBackend(res.backend);
+    setDbInfo(res.dbInfo);
+    if (res.recoveredFromLocal) {
+      notify(`Unlocked as ${status.managerLabel} & synced local data to SQLite3`);
+    } else {
+      notify(`Unlocked editing as ${status.managerLabel}`);
+    }
+  };
+
+  const handleLogout = async () => {
+    const nextAuth = await logoutManager();
+    setAuth(nextAuth);
+    notify('Locked back to Read-Only Mode');
+  };
 
   const summary = useMemo(() => calculateTripSummary(state), [state]);
 
@@ -351,27 +413,60 @@ export function App() {
                   <Check size={12} aria-hidden="true" />
                   {saveLabel}
                 </span>
+                {state.lastEditedBy && (
+                  <span>• Updated by {state.lastEditedBy}</span>
+                )}
               </div>
             </div>
           </div>
 
           <div className="header-actions">
-            <button
-              type="button"
-              className="btn-blue btn-sm"
-              onClick={() => openNewTxModal()}
-            >
-              <Plus size={15} aria-hidden="true" />
-              Payment
-            </button>
-            <button
-              type="button"
-              className="btn-secondary btn-sm"
-              onClick={() => openNewExpModal()}
-            >
-              <Plus size={15} aria-hidden="true" />
-              Expense
-            </button>
+            {canEdit ? (
+              <>
+                <span className="badge badge-paid" style={{ fontSize: '0.78rem' }}>
+                  <ShieldCheck size={14} aria-hidden="true" />
+                  {auth.managerLabel}
+                </span>
+                <button
+                  type="button"
+                  className="btn-blue btn-sm"
+                  onClick={() => openNewTxModal()}
+                >
+                  <Plus size={15} aria-hidden="true" />
+                  Payment
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => openNewExpModal()}
+                >
+                  <Plus size={15} aria-hidden="true" />
+                  Expense
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={handleLogout}
+                >
+                  <LogOut size={14} aria-hidden="true" />
+                  Lock
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="badge badge-neutral" style={{ fontSize: '0.78rem' }}>
+                  Read-Only
+                </span>
+                <button
+                  type="button"
+                  className="btn-blue btn-sm"
+                  onClick={() => setAuthModalOpen(true)}
+                >
+                  <Lock size={14} aria-hidden="true" />
+                  Manager Sign In
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -403,11 +498,22 @@ export function App() {
           </div>
         ) : (
           <>
+            {!canEdit && (
+              <div className="alert-banner alert-info" style={{ marginBottom: '1rem' }}>
+                <Lock size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>
+                  <strong>Read-Only View:</strong> Anyone can view balances and download reports.
+                  Only <strong>{summary.carManager.name}</strong> and{' '}
+                  <strong>{summary.hotelManager.name}</strong> can sign in to add or edit amounts.
+                </span>
+              </div>
+            )}
             {activeTab === 'overview' && (
               <DashboardView
                 summary={summary}
                 config={state.config}
                 personalExpenses={state.personalExpenses ?? []}
+                canEdit={canEdit}
                 onInlinePoolEdit={handleInlinePoolEdit}
                 onOpenAddTransfer={() => openNewTxModal()}
                 onOpenAddExpense={() => openNewExpModal()}
@@ -440,6 +546,7 @@ export function App() {
               <CollectionsView
                 summary={summary}
                 config={state.config}
+                canEdit={canEdit}
                 onQuickPay={(draft) => openNewTxModal(draft)}
                 onMarkAllPoolPaid={handleMarkAllPoolPaid}
               />
@@ -451,6 +558,7 @@ export function App() {
                 config={state.config}
                 transactions={state.transactions}
                 summary={summary}
+                canEdit={canEdit}
                 onAddTransfer={(draft) => openNewTxModal(draft)}
                 onEditTransfer={(tx) =>
                   openNewTxModal({
@@ -480,6 +588,7 @@ export function App() {
                 members={state.members}
                 expenses={state.expenses}
                 summary={summary}
+                canEdit={canEdit}
                 onAddExpense={(draft) => openNewExpModal(draft)}
                 onEditExpense={(exp) =>
                   openNewExpModal({
@@ -511,6 +620,7 @@ export function App() {
                 summary={summary}
                 storageBackend={storageBackend}
                 dbInfo={dbInfo}
+                canEdit={canEdit}
                 onUpdateMembers={handleUpdateMembers}
                 onUpdateConfig={handleUpdateConfig}
                 onRecordSettlementTransfer={handleRecordSettlementTransfer}
@@ -588,6 +698,15 @@ export function App() {
         ownerName={summary.carManager.name}
         initialDraft={pexpDraft}
         onSave={handleSavePersonalExpense}
+      />
+
+      <ManagerAuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        auth={auth}
+        saptarsiName={summary.carManager.name}
+        krisanuName={summary.hotelManager.name}
+        onAuthenticated={handleManagerAuthenticated}
       />
 
       <ModalDialog

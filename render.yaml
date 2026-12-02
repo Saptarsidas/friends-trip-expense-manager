@@ -6,3 +6,10 @@ services:
     buildCommand: npm install --include=dev && npm run build
     startCommand: NODE_ENV=production node server/index.js
     healthCheckPath: /api/health
+    envVars:
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: SAPTARSI_PIN
+        sync: false
+      - key: KRISANU_PIN
+        sync: false

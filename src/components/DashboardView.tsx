@@ -21,6 +21,7 @@ interface DashboardViewProps {
   summary: TripSummary;
   config: TripConfig;
   personalExpenses: PersonalExpense[];
+  canEdit: boolean;
   onInlinePoolEdit: (
     memberId: string,
     pool: 'Hotel' | 'Car',
@@ -86,6 +87,7 @@ export function DashboardView({
   summary,
   config,
   personalExpenses,
+  canEdit,
   onInlinePoolEdit,
   onOpenAddTransfer,
   onOpenAddExpense,
@@ -120,22 +122,24 @@ export function DashboardView({
               {config.carDurationDays}D)
             </p>
           </div>
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <button type="button" className="btn-blue" onClick={onOpenAddTransfer}>
-              <Plus size={16} aria-hidden="true" />
-              Record Payment
-            </button>
-            <button type="button" className="btn-primary" onClick={onOpenAddExpense}>
-              <Receipt size={16} aria-hidden="true" />
-              Add Expense
-            </button>
-            {isFreshEmpty && (
-              <button type="button" className="btn-secondary" onClick={onLoadDemo}>
-                <Sparkles size={16} aria-hidden="true" />
-                Load Demo Data
+          {canEdit && (
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button type="button" className="btn-blue" onClick={onOpenAddTransfer}>
+                <Plus size={16} aria-hidden="true" />
+                Record Payment
               </button>
-            )}
-          </div>
+              <button type="button" className="btn-primary" onClick={onOpenAddExpense}>
+                <Receipt size={16} aria-hidden="true" />
+                Add Expense
+              </button>
+              {isFreshEmpty && (
+                <button type="button" className="btn-secondary" onClick={onLoadDemo}>
+                  <Sparkles size={16} aria-hidden="true" />
+                  Load Demo Data
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -249,25 +253,28 @@ export function DashboardView({
               Individual Payment Tracking
             </h2>
             <p className="card-subtitle">
-              Edit <strong>Hotel Paid</strong> or <strong>Car Paid</strong> directly below —
-              dues, totals, and manager balances recalculate automatically.
+              {canEdit
+                ? 'Edit Hotel Paid or Car Paid directly below — dues, totals, and manager balances recalculate automatically.'
+                : 'Read-only view of each member’s Hotel, Car, and Total contributions.'}
             </p>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <label htmlFor="inline-method-select" style={{ fontSize: '0.82rem', fontWeight: 700 }}>
-              Inline Edit Mode:
-            </label>
-            <select
-              id="inline-method-select"
-              value={quickMethod}
-              onChange={(e) => setQuickMethod(e.target.value as PaymentMethod)}
-              style={{ inlineSize: 'auto', minBlockSize: '36px', padding: '0.25rem 0.6rem' }}
-            >
-              <option value="Cash">Cash</option>
-              <option value="UPI">UPI (Online)</option>
-              <option value="Bank">Bank (Online)</option>
-            </select>
-          </div>
+          {canEdit && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <label htmlFor="inline-method-select" style={{ fontSize: '0.82rem', fontWeight: 700 }}>
+                Inline Edit Mode:
+              </label>
+              <select
+                id="inline-method-select"
+                value={quickMethod}
+                onChange={(e) => setQuickMethod(e.target.value as PaymentMethod)}
+                style={{ inlineSize: 'auto', minBlockSize: '36px', padding: '0.25rem 0.6rem' }}
+              >
+                <option value="Cash">Cash</option>
+                <option value="UPI">UPI (Online)</option>
+                <option value="Bank">Bank (Online)</option>
+              </select>
+            </div>
+          )}
         </div>
 
         <div
@@ -317,14 +324,18 @@ export function DashboardView({
                       </span>
                     )}
                   </th>
-                  <td className="num-col">
-                    <InlineEditableMoney
-                      value={row.hotelPaid}
-                      ariaLabel={`${row.member.name} Hotel Paid`}
-                      onCommit={(val) =>
-                        onInlinePoolEdit(row.member.id, 'Hotel', val, quickMethod)
-                      }
-                    />
+                  <td className="num-col tabular" style={{ fontWeight: 700 }}>
+                    {canEdit ? (
+                      <InlineEditableMoney
+                        value={row.hotelPaid}
+                        ariaLabel={`${row.member.name} Hotel Paid`}
+                        onCommit={(val) =>
+                          onInlinePoolEdit(row.member.id, 'Hotel', val, quickMethod)
+                        }
+                      />
+                    ) : (
+                      formatINR(row.hotelPaid)
+                    )}
                   </td>
                   <td
                     className="num-col tabular"
@@ -335,14 +346,18 @@ export function DashboardView({
                   >
                     {formatINR(row.hotelDue)}
                   </td>
-                  <td className="num-col">
-                    <InlineEditableMoney
-                      value={row.carPaid}
-                      ariaLabel={`${row.member.name} Car Paid`}
-                      onCommit={(val) =>
-                        onInlinePoolEdit(row.member.id, 'Car', val, quickMethod)
-                      }
-                    />
+                  <td className="num-col tabular" style={{ fontWeight: 700 }}>
+                    {canEdit ? (
+                      <InlineEditableMoney
+                        value={row.carPaid}
+                        ariaLabel={`${row.member.name} Car Paid`}
+                        onCommit={(val) =>
+                          onInlinePoolEdit(row.member.id, 'Car', val, quickMethod)
+                        }
+                      />
+                    ) : (
+                      formatINR(row.carPaid)
+                    )}
                   </td>
                   <td
                     className="num-col tabular"
@@ -516,6 +531,7 @@ export function DashboardView({
       <SaptarsiOnlySection
         summary={summary}
         personalExpenses={personalExpenses}
+        canEdit={canEdit}
         onAddPersonal={onAddPersonalExpense}
         onEditPersonal={onEditPersonalExpense}
         onDeletePersonal={onDeletePersonalExpense}
