@@ -92,7 +92,9 @@ export interface LoadResult {
   backend: 'sqlite' | 'indexeddb';
   dbInfo?: DbHealthInfo;
   recoveredFromLocal?: boolean;
+  recoveredFromShareLink?: boolean;
   pendingLocalRecovery?: boolean;
+  serverUnreachable?: boolean;
 }
 
 export function hasUserData(state: TripState): boolean {
@@ -195,87 +197,141 @@ export async function logoutManager(): Promise<AuthStatus> {
   return fetchAuthStatus();
 }
 
+async function fetchServerStateWithRetry(retries = 2): Promise<TripState | null> {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch('/api/state', { cache: 'no-store' });
+      if (res.ok) {
+        return normalizeState((await res.json()) as TripState);
+      }
+      // Retry on transient Render cold-start 502/503/504
+      if (res.status >= 502 && res.status <= 504 && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        continue;
+      }
+      return null;
+    } catch {
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        continue;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
 export async function loadInitialState(
   isAuthenticated = false,
+  sharedLinkState: TripState | null = null,
 ): Promise<LoadResult> {
   const localRaw = await readFromIndexedDB();
   const localState = localRaw && isValidTripState(localRaw) ? normalizeState(localRaw) : null;
+  const serverState = await fetchServerStateWithRetry(2);
 
-  try {
-    const stateRes = await fetch('/api/state', { cache: 'no-store' });
-    if (stateRes.ok) {
-      const serverState = normalizeState((await stateRes.json()) as TripState);
-
-      // Protect browser IndexedDB if ephemeral server storage (e.g. Render Free) restarted blank
-      if (shouldRecoverLocalOverServer(serverState, localState)) {
-        if (isAuthenticated) {
-          const saved = await persistState(localState);
-          const health = await fetchDbHealth();
-          if (saved.backend === 'sqlite') {
-            return {
-              state: localState,
-              backend: 'sqlite',
-              dbInfo: health,
-              recoveredFromLocal: true,
-            };
-          }
-        }
+  if (serverState) {
+    // 1. If server restarted blank (e.g. Render free sleep) and local IndexedDB has user data
+    if (shouldRecoverLocalOverServer(serverState, localState)) {
+      if (isAuthenticated) {
+        const saved = await persistState(localState);
         const health = await fetchDbHealth();
-        return {
-          state: localState,
-          backend: 'sqlite',
-          dbInfo: health,
-          pendingLocalRecovery: true,
-        };
+        if (saved.backend === 'sqlite') {
+          return {
+            state: localState,
+            backend: 'sqlite',
+            dbInfo: health,
+            recoveredFromLocal: true,
+          };
+        }
       }
-
       const health = await fetchDbHealth();
-      await writeToIndexedDB(serverState);
-      return { state: serverState, backend: 'sqlite', dbInfo: health };
+      return {
+        state: localState,
+        backend: 'sqlite',
+        dbInfo: health,
+        pendingLocalRecovery: true,
+      };
     }
-  } catch {
-    // Backend unreachable; fall back to IndexedDB
+
+    // 2. If server is blank AND visitor opened a #trip=... share link, show shared snapshot!
+    if (!hasUserData(serverState) && sharedLinkState && hasUserData(sharedLinkState)) {
+      if (isAuthenticated) {
+        await persistState(sharedLinkState);
+      }
+      await writeToIndexedDB(sharedLinkState);
+      const health = await fetchDbHealth();
+      return {
+        state: sharedLinkState,
+        backend: 'sqlite',
+        dbInfo: health,
+        recoveredFromShareLink: true,
+      };
+    }
+
+    const health = await fetchDbHealth();
+    await writeToIndexedDB(serverState);
+    return { state: serverState, backend: 'sqlite', dbInfo: health };
+  }
+
+  if (sharedLinkState && hasUserData(sharedLinkState)) {
+    return {
+      state: sharedLinkState,
+      backend: 'indexeddb',
+      recoveredFromShareLink: true,
+      serverUnreachable: true,
+    };
   }
 
   if (localState) {
-    return { state: localState, backend: 'indexeddb' };
+    return { state: localState, backend: 'indexeddb', serverUnreachable: true };
   }
 
   const initial = createInitialState();
   await writeToIndexedDB(initial);
-  return { state: initial, backend: 'indexeddb' };
+  return { state: initial, backend: 'indexeddb', serverUnreachable: true };
 }
 
 export async function persistState(
   state: TripState,
-): Promise<{ backend: 'sqlite' | 'indexeddb' | 'unauthorized'; error?: string }> {
+): Promise<{ backend: 'sqlite' | 'indexeddb' | 'unauthorized'; state?: TripState; error?: string }> {
   const stamped: TripState = {
     ...state,
     updatedAt: new Date().toISOString(),
   };
 
-  try {
-    const res = await fetch('/api/state', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(stamped),
-    });
-    if (res.status === 401) {
-      const errData = await res.json().catch(() => ({}));
-      return {
-        backend: 'unauthorized',
-        error: errData?.error || 'Manager sign-in required.',
-      };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch('/api/state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(stamped),
+      });
+      if (res.status === 401) {
+        const errData = await res.json().catch(() => ({}));
+        return {
+          backend: 'unauthorized',
+          error: errData?.error || 'Manager sign-in required.',
+        };
+      }
+      if (res.ok) {
+        const serverSaved = normalizeState((await res.json()) as TripState);
+        await writeToIndexedDB(serverSaved);
+        return { backend: 'sqlite', state: serverSaved };
+      }
+      if (res.status >= 502 && res.status <= 504 && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      break;
+    } catch {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
     }
-    if (res.ok) {
-      await writeToIndexedDB(stamped);
-      return { backend: 'sqlite' };
-    }
-  } catch {
-    // Offline fallback
   }
   await writeToIndexedDB(stamped);
-  return { backend: 'indexeddb' };
+  return { backend: 'indexeddb', error: 'Server unreachable; saved locally only.' };
 }
 
 export function isValidTripState(data: unknown): data is TripState {

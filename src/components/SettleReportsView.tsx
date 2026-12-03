@@ -7,6 +7,7 @@ import {
   FileText,
   RefreshCw,
   RotateCcw,
+  Share2,
   Sparkles,
   Upload,
   Users,
@@ -34,6 +35,7 @@ interface SettleReportsViewProps {
   onUpdateMembers: (members: Member[]) => void;
   onUpdateConfig: (config: TripConfig) => void;
   onRecordSettlementTransfer: (fromId: string, toId: string, amount: number) => void;
+  onCopyShareLink: () => void;
   onAddPersonalExpense: (draft?: PersonalExpenseDraft) => void;
   onEditPersonalExpense: (exp: PersonalExpense) => void;
   onDeletePersonalExpense: (id: string) => void;
@@ -62,6 +64,7 @@ export function SettleReportsView({
   onUpdateMembers,
   onUpdateConfig,
   onRecordSettlementTransfer,
+  onCopyShareLink,
   onAddPersonalExpense,
   onEditPersonalExpense,
   onDeletePersonalExpense,
@@ -600,6 +603,11 @@ export function SettleReportsView({
         )}
 
         <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap' }}>
+          <button type="button" className="btn-blue" onClick={onCopyShareLink}>
+            <Share2 size={16} aria-hidden="true" />
+            Copy Live Share Link
+          </button>
+
           <button type="button" className="btn-secondary" onClick={handleDownloadBackup}>
             <Download size={16} aria-hidden="true" />
             Manual Backup (.json)

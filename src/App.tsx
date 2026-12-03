@@ -9,6 +9,8 @@ import {
   PiggyBank,
   Plus,
   Receipt,
+  RefreshCw,
+  Share2,
   ShieldCheck,
   Wallet,
 } from 'lucide-react';
@@ -30,12 +32,14 @@ import {
 import {
   fetchAuthStatus,
   fetchDbHealth,
+  hasUserData,
   loadInitialState,
   logoutManager,
   persistState,
   type AuthStatus,
   type DbHealthInfo,
 } from './lib/storage';
+import { buildShareUrl, readStateFromUrlHash } from './lib/shareLink';
 import { DashboardView } from './components/DashboardView';
 import { CollectionsView } from './components/CollectionsView';
 import { TransfersView } from './components/TransfersView';
@@ -75,8 +79,15 @@ export function App() {
     pinsConfigured: false,
   });
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [pendingSyncWarning, setPendingSyncWarning] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [toast, setToast] = useState('');
+
+  const stateRef = useRef<TripState>(state);
+  stateRef.current = state;
+  const pendingLocalSyncRef = useRef(false);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
 
   // Modals
   const [txModalOpen, setTxModalOpen] = useState(false);
@@ -99,20 +110,61 @@ export function App() {
     toastTimer.current = window.setTimeout(() => setToast(''), 2600);
   }, []);
 
+  const refreshFromServer = useCallback(
+    async (quiet = false) => {
+      if (pendingLocalSyncRef.current) return;
+      if (!quiet) setRefreshing(true);
+      try {
+        const authRes = await fetchAuthStatus();
+        setAuth(authRes);
+        const shared = await readStateFromUrlHash();
+        const res = await loadInitialState(authRes.authenticated, shared);
+        if (!pendingLocalSyncRef.current) {
+          stateRef.current = res.state;
+          setState(res.state);
+        }
+        setStorageBackend(res.backend);
+        setDbInfo(res.dbInfo);
+        setPendingSyncWarning(Boolean(res.pendingLocalRecovery));
+        setSaveLabel(
+          res.pendingLocalRecovery
+            ? 'Local Only (Sign In to Sync)'
+            : res.backend === 'sqlite'
+              ? 'Synced (SQLite3)'
+              : 'Local DB Only',
+        );
+        if (!quiet) notify('Synced latest trip data from server');
+      } finally {
+        if (!quiet) setRefreshing(false);
+      }
+    },
+    [notify],
+  );
+
   useEffect(() => {
     let active = true;
-    fetchAuthStatus().then((authRes) => {
+    Promise.all([fetchAuthStatus(), readStateFromUrlHash()]).then(([authRes, shared]) => {
       if (!active) return;
       setAuth(authRes);
-      loadInitialState(authRes.authenticated).then((res) => {
+      loadInitialState(authRes.authenticated, shared).then((res) => {
         if (!active) return;
+        stateRef.current = res.state;
         setState(res.state);
         setStorageBackend(res.backend);
         setDbInfo(res.dbInfo);
-        setSaveLabel(res.backend === 'sqlite' ? 'Saved (SQLite3)' : 'Saved (Local DB)');
+        setPendingSyncWarning(Boolean(res.pendingLocalRecovery));
+        setSaveLabel(
+          res.pendingLocalRecovery
+            ? 'Local Only (Sign In to Sync)'
+            : res.backend === 'sqlite'
+              ? 'Synced (SQLite3)'
+              : 'Local DB Only',
+        );
         setLoaded(true);
         if (res.recoveredFromLocal) {
-          notify('Restored saved local trip data to SQLite3 after server restart');
+          notify('Restored saved local trip data to SQLite3');
+        } else if (res.recoveredFromShareLink) {
+          notify('Loaded trip data from shared link');
         }
       });
     });
@@ -123,6 +175,60 @@ export function App() {
 
   const canEdit = auth.authenticated;
 
+  // Retry pushing unsynced local manager edits if server was sleeping/restarting
+  const flushPendingSync = useCallback(async () => {
+    if (!pendingLocalSyncRef.current || !auth.authenticated) return;
+    const res = await persistState(stateRef.current);
+    if (res.backend === 'sqlite') {
+      pendingLocalSyncRef.current = false;
+      setPendingSyncWarning(false);
+      setStorageBackend('sqlite');
+      setSaveLabel('Synced (SQLite3)');
+      fetchDbHealth().then((info) => {
+        if (info) setDbInfo(info);
+      });
+      notify('Synced pending changes to server for all friends');
+    }
+  }, [auth.authenticated, notify]);
+
+  // Live refresh for all 7 friends on tab focus or every 20s
+  useEffect(() => {
+    if (!loaded) return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        if (pendingLocalSyncRef.current && auth.authenticated) {
+          flushPendingSync();
+        } else if (!txModalOpen && !expModalOpen && !pexpModalOpen) {
+          refreshFromServer(true);
+        }
+      }
+    };
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (pendingLocalSyncRef.current && auth.authenticated) {
+        flushPendingSync();
+      } else if (!txModalOpen && !expModalOpen && !pexpModalOpen) {
+        refreshFromServer(true);
+      }
+    }, 20000);
+
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [
+    loaded,
+    auth.authenticated,
+    txModalOpen,
+    expModalOpen,
+    pexpModalOpen,
+    flushPendingSync,
+    refreshFromServer,
+  ]);
+
   const commitState = useCallback(
     (updater: (prev: TripState) => TripState) => {
       if (!auth.authenticated) {
@@ -130,31 +236,43 @@ export function App() {
         notify('Only Saptarsi or Krisanu can sign in to make changes');
         return;
       }
-      setState((prev) => {
-        const next = {
-          ...updater(prev),
-          lastEditedBy: auth.managerLabel ?? prev.lastEditedBy,
-        };
-        setSaveLabel('Saving…');
-        persistState(next).then((res) => {
-          if (res.backend === 'unauthorized') {
-            setAuth((a) => ({ ...a, authenticated: false, manager: null, managerLabel: null }));
-            setSaveLabel('Read-Only');
-            setAuthModalOpen(true);
-            notify(res.error || 'Session expired — please sign in again');
-            // Reload authoritative server state
-            loadInitialState(false).then((fresh) => setState(fresh.state));
-            return;
-          }
-          setStorageBackend(res.backend);
-          setSaveLabel(res.backend === 'sqlite' ? 'Saved (SQLite3)' : 'Saved (Local DB)');
-          if (res.backend === 'sqlite') {
-            fetchDbHealth().then((info) => {
-              if (info) setDbInfo(info);
-            });
-          }
+
+      const next: TripState = {
+        ...updater(stateRef.current),
+        lastEditedBy: auth.managerLabel ?? stateRef.current.lastEditedBy,
+      };
+      stateRef.current = next;
+      setState(next);
+      setSaveLabel('Syncing…');
+
+      saveChainRef.current = saveChainRef.current.then(async () => {
+        const res = await persistState(next);
+        if (res.backend === 'unauthorized') {
+          pendingLocalSyncRef.current = false;
+          setAuth((a) => ({ ...a, authenticated: false, manager: null, managerLabel: null }));
+          setSaveLabel('Read-Only');
+          setAuthModalOpen(true);
+          notify(res.error || 'Session expired — please sign in again');
+          const fresh = await loadInitialState(false);
+          stateRef.current = fresh.state;
+          setState(fresh.state);
+          return;
+        }
+        if (res.backend === 'indexeddb') {
+          pendingLocalSyncRef.current = true;
+          setPendingSyncWarning(true);
+          setStorageBackend('indexeddb');
+          setSaveLabel('Local Only (Retrying…)');
+          notify('Server unreachable — saved locally & will retry sync');
+          return;
+        }
+        pendingLocalSyncRef.current = false;
+        setPendingSyncWarning(false);
+        setStorageBackend('sqlite');
+        setSaveLabel('Synced (SQLite3)');
+        fetchDbHealth().then((info) => {
+          if (info) setDbInfo(info);
         });
-        return next;
       });
     },
     [auth.authenticated, auth.managerLabel, notify],
@@ -162,15 +280,60 @@ export function App() {
 
   const handleManagerAuthenticated = async (status: AuthStatus) => {
     setAuth(status);
-    // Sync any pending local recovery or refresh from server
-    const res = await loadInitialState(status.authenticated);
+    // If current device already holds user data that the server lost on restart, push it to SQLite3 immediately
+    const shared = await readStateFromUrlHash();
+    const currentLocal = stateRef.current;
+    const res = await loadInitialState(status.authenticated, shared);
+
+    if (hasUserData(currentLocal) && !hasUserData(res.state)) {
+      const synced = await persistState({
+        ...currentLocal,
+        lastEditedBy: status.managerLabel ?? currentLocal.lastEditedBy,
+      });
+      if (synced.backend === 'sqlite') {
+        pendingLocalSyncRef.current = false;
+        setPendingSyncWarning(false);
+        setSaveLabel('Synced (SQLite3)');
+        fetchDbHealth().then((info) => {
+          if (info) setDbInfo(info);
+        });
+        notify(`Unlocked as ${status.managerLabel} & published data to all friends`);
+        return;
+      }
+    }
+
+    stateRef.current = res.state;
     setState(res.state);
     setStorageBackend(res.backend);
     setDbInfo(res.dbInfo);
+    setPendingSyncWarning(Boolean(res.pendingLocalRecovery));
+    setSaveLabel(res.backend === 'sqlite' ? 'Synced (SQLite3)' : 'Local DB Only');
     if (res.recoveredFromLocal) {
       notify(`Unlocked as ${status.managerLabel} & synced local data to SQLite3`);
     } else {
       notify(`Unlocked editing as ${status.managerLabel}`);
+    }
+  };
+
+  const handleCopyShareLink = async () => {
+    try {
+      const shareUrl = await buildShareUrl(stateRef.current);
+      if (navigator.share) {
+        try {
+          await navigator.share({
+            title: 'FRIENDS TRIP EXPENSE MANAGER',
+            text: 'Latest trip expenses & balances',
+            url: shareUrl,
+          });
+          return;
+        } catch {
+          // Fall back to clipboard
+        }
+      }
+      await navigator.clipboard.writeText(shareUrl);
+      notify('Live Share Link copied! Send it on WhatsApp so everyone sees the exact balances.');
+    } catch {
+      notify('Could not copy share link');
     }
   };
 
@@ -421,6 +584,25 @@ export function App() {
           </div>
 
           <div className="header-actions">
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              title="Refresh latest data from server"
+              disabled={refreshing}
+              onClick={() => refreshFromServer(false)}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              {refreshing ? 'Syncing…' : 'Sync'}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              title="Copy shareable link with current balances"
+              onClick={handleCopyShareLink}
+            >
+              <Share2 size={14} aria-hidden="true" />
+              Share
+            </button>
             {canEdit ? (
               <>
                 <span className="badge badge-paid" style={{ fontSize: '0.78rem' }}>
@@ -498,6 +680,17 @@ export function App() {
           </div>
         ) : (
           <>
+            {pendingSyncWarning && (
+              <div className="alert-banner alert-warn" style={{ marginBottom: '1rem' }}>
+                <span>
+                  <strong>Unsynced Local Data:</strong> Your device has saved entries that are not
+                  on the shared server yet (after a server restart or offline edit).{' '}
+                  {!canEdit
+                    ? 'Click Manager Sign In (Saptarsi or Krisanu) to publish them to all 7 friends.'
+                    : 'Retrying sync automatically…'}
+                </span>
+              </div>
+            )}
             {!canEdit && (
               <div className="alert-banner alert-info" style={{ marginBottom: '1rem' }}>
                 <Lock size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
@@ -624,6 +817,7 @@ export function App() {
                 onUpdateMembers={handleUpdateMembers}
                 onUpdateConfig={handleUpdateConfig}
                 onRecordSettlementTransfer={handleRecordSettlementTransfer}
+                onCopyShareLink={handleCopyShareLink}
                 onAddPersonalExpense={(draft) => openNewPersonalModal(draft)}
                 onEditPersonalExpense={(exp) =>
                   openNewPersonalModal({
