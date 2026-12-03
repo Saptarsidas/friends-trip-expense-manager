@@ -64,12 +64,18 @@ function InlineEditableMoney({
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => {
         if (draft !== null) {
-          const parsed = Number(draft);
-          if (Number.isFinite(parsed) && parsed >= 0 && parsed !== value) {
-            onCommit(parsed);
+          const trimmed = draft.trim();
+          if (trimmed !== '') {
+            const parsed = Number(trimmed);
+            if (Number.isFinite(parsed) && parsed >= 0 && parsed !== value) {
+              onCommit(parsed);
+            }
           }
           setDraft(null);
         }
+      }}
+      onWheel={(e) => {
+        (e.currentTarget as HTMLInputElement).blur();
       }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {

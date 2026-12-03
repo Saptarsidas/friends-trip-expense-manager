@@ -87,6 +87,9 @@ export function App() {
   const stateRef = useRef<TripState>(state);
   stateRef.current = state;
   const pendingLocalSyncRef = useRef(false);
+  const inFlightSavesRef = useRef(0);
+  const saveEpochRef = useRef(0);
+  const lastSavedAtRef = useRef(0);
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
 
   // Modals
@@ -110,19 +113,39 @@ export function App() {
     toastTimer.current = window.setTimeout(() => setToast(''), 2600);
   }, []);
 
+  const isActivelyEditing = useCallback(() => {
+    if (txModalOpen || expModalOpen || pexpModalOpen || authModalOpen) return true;
+    const tag = document.activeElement?.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  }, [txModalOpen, expModalOpen, pexpModalOpen, authModalOpen]);
+
   const refreshFromServer = useCallback(
     async (quiet = false) => {
-      if (pendingLocalSyncRef.current) return;
+      if (
+        pendingLocalSyncRef.current ||
+        inFlightSavesRef.current > 0 ||
+        (quiet && (isActivelyEditing() || Date.now() - lastSavedAtRef.current < 4000))
+      ) {
+        return;
+      }
+      const startEpoch = saveEpochRef.current;
       if (!quiet) setRefreshing(true);
       try {
         const authRes = await fetchAuthStatus();
         setAuth(authRes);
         const shared = await readStateFromUrlHash();
         const res = await loadInitialState(authRes.authenticated, shared);
-        if (!pendingLocalSyncRef.current) {
-          stateRef.current = res.state;
-          setState(res.state);
+        // Never overwrite newer local or in-flight edits that happened while fetching
+        if (
+          pendingLocalSyncRef.current ||
+          inFlightSavesRef.current > 0 ||
+          saveEpochRef.current !== startEpoch ||
+          (quiet && isActivelyEditing())
+        ) {
+          return;
         }
+        stateRef.current = res.state;
+        setState(res.state);
         setStorageBackend(res.backend);
         setDbInfo(res.dbInfo);
         setPendingSyncWarning(Boolean(res.pendingLocalRecovery));
@@ -138,7 +161,7 @@ export function App() {
         if (!quiet) setRefreshing(false);
       }
     },
-    [notify],
+    [isActivelyEditing, notify],
   );
 
   useEffect(() => {
@@ -241,38 +264,45 @@ export function App() {
         ...updater(stateRef.current),
         lastEditedBy: auth.managerLabel ?? stateRef.current.lastEditedBy,
       };
+      saveEpochRef.current += 1;
+      inFlightSavesRef.current += 1;
       stateRef.current = next;
       setState(next);
       setSaveLabel('Syncing…');
 
       saveChainRef.current = saveChainRef.current.then(async () => {
-        const res = await persistState(next);
-        if (res.backend === 'unauthorized') {
+        try {
+          const res = await persistState(next);
+          if (res.backend === 'unauthorized') {
+            pendingLocalSyncRef.current = false;
+            setAuth((a) => ({ ...a, authenticated: false, manager: null, managerLabel: null }));
+            setSaveLabel('Read-Only');
+            setAuthModalOpen(true);
+            notify(res.error || 'Session expired — please sign in again');
+            const fresh = await loadInitialState(false);
+            stateRef.current = fresh.state;
+            setState(fresh.state);
+            return;
+          }
+          if (res.backend === 'indexeddb') {
+            pendingLocalSyncRef.current = true;
+            setPendingSyncWarning(true);
+            setStorageBackend('indexeddb');
+            setSaveLabel('Local Only (Retrying…)');
+            notify('Server unreachable — saved locally & will retry sync');
+            return;
+          }
           pendingLocalSyncRef.current = false;
-          setAuth((a) => ({ ...a, authenticated: false, manager: null, managerLabel: null }));
-          setSaveLabel('Read-Only');
-          setAuthModalOpen(true);
-          notify(res.error || 'Session expired — please sign in again');
-          const fresh = await loadInitialState(false);
-          stateRef.current = fresh.state;
-          setState(fresh.state);
-          return;
+          lastSavedAtRef.current = Date.now();
+          setPendingSyncWarning(false);
+          setStorageBackend('sqlite');
+          setSaveLabel('Synced (SQLite3)');
+          fetchDbHealth().then((info) => {
+            if (info) setDbInfo(info);
+          });
+        } finally {
+          inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
         }
-        if (res.backend === 'indexeddb') {
-          pendingLocalSyncRef.current = true;
-          setPendingSyncWarning(true);
-          setStorageBackend('indexeddb');
-          setSaveLabel('Local Only (Retrying…)');
-          notify('Server unreachable — saved locally & will retry sync');
-          return;
-        }
-        pendingLocalSyncRef.current = false;
-        setPendingSyncWarning(false);
-        setStorageBackend('sqlite');
-        setSaveLabel('Synced (SQLite3)');
-        fetchDbHealth().then((info) => {
-          if (info) setDbInfo(info);
-        });
       });
     },
     [auth.authenticated, auth.managerLabel, notify],

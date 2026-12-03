@@ -143,6 +143,7 @@ export function PersonalExpenseModal({
                 required
                 placeholder="e.g. 500"
                 value={amount}
+                onWheel={(e) => (e.currentTarget as HTMLInputElement).blur()}
                 onChange={(e) => {
                   setAmount(e.target.value);
                   if (errorMsg) setErrorMsg('');

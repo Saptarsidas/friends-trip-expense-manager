@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -80,6 +80,15 @@ export function SettleReportsView({
     useState<Exclude<ReportKind, 'all'>>('settlement');
   const [exportingPdf, setExportingPdf] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [memberDrafts, setMemberDrafts] = useState<Record<string, string>>({});
+  const [hotelCostDraft, setHotelCostDraft] = useState<string | null>(null);
+  const [carCostDraft, setCarCostDraft] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMemberDrafts({});
+    setHotelCostDraft(null);
+    setCarCostDraft(null);
+  }, [state.updatedAt]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const memberMap = new Map(state.members.map((m) => [m.id, m.name]));
@@ -524,12 +533,26 @@ export function SettleReportsView({
                 id={`member-name-${m.id}`}
                 type="text"
                 readOnly={!canEdit}
-                value={m.name}
-                onChange={(e) => handleMemberNameChange(m.id, e.target.value)}
-                onBlur={(e) => {
-                  if (canEdit && !e.target.value.trim()) {
-                    handleMemberNameChange(m.id, `Member ${idx + 1}`);
+                value={memberDrafts[m.id] ?? m.name}
+                onChange={(e) =>
+                  setMemberDrafts((prev) => ({ ...prev, [m.id]: e.target.value }))
+                }
+                onBlur={() => {
+                  if (!canEdit) return;
+                  const draftVal = memberDrafts[m.id];
+                  if (draftVal === undefined) return;
+                  const finalName = draftVal.trim() || `Member ${idx + 1}`;
+                  setMemberDrafts((prev) => {
+                    const copy = { ...prev };
+                    delete copy[m.id];
+                    return copy;
+                  });
+                  if (finalName !== m.name) {
+                    handleMemberNameChange(m.id, finalName);
                   }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
                 }}
               />
             </div>
@@ -544,13 +567,25 @@ export function SettleReportsView({
               type="number"
               min="0"
               readOnly={!canEdit}
-              value={state.config.hotelPerPerson}
-              onChange={(e) =>
-                onUpdateConfig({
-                  ...state.config,
-                  hotelPerPerson: Math.max(0, Number(e.target.value) || 0),
-                })
-              }
+              value={hotelCostDraft ?? String(state.config.hotelPerPerson)}
+              onFocus={(e) => {
+                if (canEdit) setHotelCostDraft(String(state.config.hotelPerPerson));
+                e.target.select();
+              }}
+              onWheel={(e) => (e.currentTarget as HTMLInputElement).blur()}
+              onChange={(e) => setHotelCostDraft(e.target.value)}
+              onBlur={() => {
+                if (!canEdit || hotelCostDraft === null) return;
+                const trimmed = hotelCostDraft.trim();
+                const parsed = Number(trimmed);
+                setHotelCostDraft(null);
+                if (trimmed !== '' && Number.isFinite(parsed) && parsed >= 0 && parsed !== state.config.hotelPerPerson) {
+                  onUpdateConfig({ ...state.config, hotelPerPerson: parsed });
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+              }}
             />
           </div>
           <div className="field">
@@ -560,13 +595,25 @@ export function SettleReportsView({
               type="number"
               min="0"
               readOnly={!canEdit}
-              value={state.config.carPerPerson}
-              onChange={(e) =>
-                onUpdateConfig({
-                  ...state.config,
-                  carPerPerson: Math.max(0, Number(e.target.value) || 0),
-                })
-              }
+              value={carCostDraft ?? String(state.config.carPerPerson)}
+              onFocus={(e) => {
+                if (canEdit) setCarCostDraft(String(state.config.carPerPerson));
+                e.target.select();
+              }}
+              onWheel={(e) => (e.currentTarget as HTMLInputElement).blur()}
+              onChange={(e) => setCarCostDraft(e.target.value)}
+              onBlur={() => {
+                if (!canEdit || carCostDraft === null) return;
+                const trimmed = carCostDraft.trim();
+                const parsed = Number(trimmed);
+                setCarCostDraft(null);
+                if (trimmed !== '' && Number.isFinite(parsed) && parsed >= 0 && parsed !== state.config.carPerPerson) {
+                  onUpdateConfig({ ...state.config, carPerPerson: parsed });
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+              }}
             />
           </div>
         </div>

@@ -129,7 +129,7 @@ export function shouldRecoverLocalOverServer(
 
 export async function fetchDbHealth(): Promise<DbHealthInfo | undefined> {
   try {
-    const res = await fetch('/api/health', { cache: 'no-store' });
+    const res = await fetch(`/api/health?_t=${Date.now()}`, { cache: 'no-store' });
     if (res.ok) {
       return (await res.json()) as DbHealthInfo;
     }
@@ -150,7 +150,7 @@ function normalizeState(state: TripState): TripState {
 
 export async function fetchAuthStatus(): Promise<AuthStatus> {
   try {
-    const res = await fetch('/api/auth/me', { cache: 'no-store' });
+    const res = await fetch(`/api/auth/me?_t=${Date.now()}`, { cache: 'no-store' });
     if (res.ok) {
       return (await res.json()) as AuthStatus;
     }
@@ -200,7 +200,7 @@ export async function logoutManager(): Promise<AuthStatus> {
 async function fetchServerStateWithRetry(retries = 2): Promise<TripState | null> {
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const res = await fetch('/api/state', { cache: 'no-store' });
+      const res = await fetch(`/api/state?_t=${Date.now()}`, { cache: 'no-store' });
       if (res.ok) {
         return normalizeState((await res.json()) as TripState);
       }

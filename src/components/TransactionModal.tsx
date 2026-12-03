@@ -67,7 +67,9 @@ export function TransactionModal({
     setTransactionId(initialDraft?.transactionId ?? '');
     setNotes(initialDraft?.notes ?? '');
     setErrorMsg('');
-  }, [open, initialDraft, config, members]);
+    // Only reset form fields when opening or switching draft; never mid-typing on background refresh
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialDraft]);
 
   const handlePurposeChange = (nextPurpose: TransferPurpose) => {
     setPurpose(nextPurpose);
@@ -232,6 +234,7 @@ export function TransactionModal({
                 value={amount}
                 aria-invalid={errorMsg ? 'true' : undefined}
                 aria-describedby={errorMsg ? 'tx-form-error' : undefined}
+                onWheel={(e) => (e.currentTarget as HTMLInputElement).blur()}
                 onChange={(e) => {
                   setAmount(e.target.value);
                   if (errorMsg) setErrorMsg('');

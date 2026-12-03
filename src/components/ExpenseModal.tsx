@@ -65,7 +65,8 @@ export function ExpenseModal({
     setMethod(initialDraft?.method ?? 'UPI');
     setDescription(initialDraft?.description ?? '');
     setErrorMsg('');
-  }, [open, initialDraft, config]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialDraft]);
 
   const handlePoolChange = (nextPool: ExpensePool) => {
     setPool(nextPool);
@@ -217,6 +218,7 @@ export function ExpenseModal({
                 required
                 placeholder="e.g. 5000"
                 value={amount}
+                onWheel={(e) => (e.currentTarget as HTMLInputElement).blur()}
                 onChange={(e) => {
                   setAmount(e.target.value);
                   if (errorMsg) setErrorMsg('');
