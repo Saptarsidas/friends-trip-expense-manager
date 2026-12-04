@@ -38,7 +38,6 @@ export function SaptarsiOnlySection({
       style={{
         borderColor: 'var(--blue-border)',
         borderWidth: '2px',
-        background: 'linear-gradient(180deg, #f8faff 0%, #ffffff 100%)',
       }}
       aria-labelledby="saptarsi-only-heading"
     >

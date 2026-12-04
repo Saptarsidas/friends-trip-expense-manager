@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDemoState, createInitialState } from './defaults';
+import { compressStateString, decompressStateString } from './shareLink';
 import { hasUserData, shouldRecoverLocalOverServer } from './storage';
 
 describe('Render Ephemeral Storage & IndexedDB Protection', () => {
@@ -31,5 +32,18 @@ describe('Render Ephemeral Storage & IndexedDB Protection', () => {
     const blankLocal = createInitialState();
 
     expect(shouldRecoverLocalOverServer(blankServer, blankLocal)).toBe(false);
+  });
+
+  it('compresses and decompresses share links reliably even via fflate fallback', async () => {
+    const demo = createDemoState();
+    const json = JSON.stringify(demo);
+    const encoded = await compressStateString(json);
+    expect(encoded.startsWith('gz.')).toBe(true);
+
+    const decoded = await decompressStateString(encoded);
+    expect(decoded).toBe(json);
+
+    // Corrupt payload fails gracefully with null instead of throwing
+    expect(await decompressStateString('gz.not-valid-base64!!!')).toBeNull();
   });
 });

@@ -211,6 +211,21 @@ describe('Friends Trip Expense Manager - Calculation Engine', () => {
       { fromId: 'b', toId: 'a', amount: 3000 },
       { fromId: 'c', toId: 'a', amount: 2000 },
     ]);
+  });
+
+  it('formats Indian Rupees deterministically without relying on device Intl locale', () => {
+    expect(formatINR(0)).toBe('₹0');
+    expect(formatINR(500)).toBe('₹500');
+    expect(formatINR(2000)).toBe('₹2,000');
+    expect(formatINR(3000)).toBe('₹3,000');
+    expect(formatINR(14000)).toBe('₹14,000');
+    expect(formatINR(21000)).toBe('₹21,000');
+    expect(formatINR(35000)).toBe('₹35,000');
     expect(formatINR(56000)).toBe('₹56,000');
+    expect(formatINR(123456)).toBe('₹1,23,456');
+    expect(formatINR(1234567.5)).toBe('₹12,34,567.50');
+    expect(formatINR(-2500)).toBe('-₹2,500');
+    expect(formatINR(4000, true)).toBe('₹4,000.00');
+    expect(formatINR(Number.NaN)).toBe('₹0');
   });
 });

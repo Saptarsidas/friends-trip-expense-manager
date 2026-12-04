@@ -2,13 +2,19 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Copy,
   Download,
   FileSpreadsheet,
   FileText,
+  History,
+  MessageCircle,
+  Moon,
   RefreshCw,
   RotateCcw,
   Share2,
+  Smartphone,
   Sparkles,
+  Sun,
   Upload,
   Users,
   XCircle,
@@ -18,20 +24,31 @@ import type { DbHealthInfo } from '../lib/storage';
 import { formatINR, round2, type TripSummary } from '../lib/calculations';
 import {
   buildReportData,
-  exportReportToExcel,
-  exportReportToPDF,
   type ReportKind,
-} from '../lib/exports';
+} from '../lib/reportData';
 import { ModalDialog } from './ModalDialog';
 import type { PersonalExpenseDraft } from './PersonalExpenseModal';
 import { SaptarsiOnlySection } from './SaptarsiOnlySection';
 
+export type ThemePreference = 'system' | 'light' | 'dark';
+
+export interface AuditEntry {
+  id: number;
+  actor: string;
+  action: string;
+  summary: string;
+  detailsJson?: string;
+  createdAt: string;
+}
+
 interface SettleReportsViewProps {
   state: TripState;
   summary: TripSummary;
-  storageBackend: 'sqlite' | 'indexeddb';
+  storageBackend: 'sqlite' | 'indexeddb' | 'memory';
   dbInfo?: DbHealthInfo;
   canEdit: boolean;
+  themePref: ThemePreference;
+  onChangeTheme: (next: ThemePreference) => void;
   onUpdateMembers: (members: Member[]) => void;
   onUpdateConfig: (config: TripConfig) => void;
   onRecordSettlementTransfer: (fromId: string, toId: string, amount: number) => void;
@@ -61,6 +78,8 @@ export function SettleReportsView({
   storageBackend,
   dbInfo,
   canEdit,
+  themePref,
+  onChangeTheme,
   onUpdateMembers,
   onUpdateConfig,
   onRecordSettlementTransfer,
@@ -83,11 +102,29 @@ export function SettleReportsView({
   const [memberDrafts, setMemberDrafts] = useState<Record<string, string>>({});
   const [hotelCostDraft, setHotelCostDraft] = useState<string | null>(null);
   const [carCostDraft, setCarCostDraft] = useState<string | null>(null);
+  const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+
+  const loadAudit = async () => {
+    setAuditLoading(true);
+    try {
+      const res = await fetch(`/api/audit?_t=${Date.now()}`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { entries: AuditEntry[] };
+        setAuditEntries(data.entries ?? []);
+      }
+    } catch {
+      // Ignore offline
+    } finally {
+      setAuditLoading(false);
+    }
+  };
 
   useEffect(() => {
     setMemberDrafts({});
     setHotelCostDraft(null);
     setCarCostDraft(null);
+    loadAudit();
   }, [state.updatedAt]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -135,11 +172,18 @@ export function SettleReportsView({
   const handleExportPDF = async (kind: ReportKind) => {
     setExportingPdf(true);
     try {
+      const { exportReportToPDF } = await import('../lib/exports');
       await exportReportToPDF(kind, state, summary);
       onNotify('PDF report exported');
     } finally {
       setExportingPdf(false);
     }
+  };
+
+  const handleExportExcel = async (kind: ReportKind) => {
+    const { exportReportToExcel } = await import('../lib/exports');
+    exportReportToExcel(kind, state, summary);
+    onNotify('Excel report exported');
   };
 
   const handleMemberNameChange = (id: string, nextName: string) => {
@@ -334,6 +378,8 @@ export function SettleReportsView({
             {activeTransfers.map((tr, idx) => {
               const fromName = memberMap.get(tr.fromId) ?? tr.fromId;
               const toName = memberMap.get(tr.toId) ?? tr.toId;
+              const upiUrl = `upi://pay?pn=${encodeURIComponent(toName)}&am=${round2(tr.amount)}&cu=INR&tn=${encodeURIComponent(`Trip settlement from ${fromName}`)}`;
+              const payText = `${fromName} needs to pay ${toName} ${formatINR(tr.amount, settleMode === 'actual')} for Friends Trip.`;
               return (
                 <div key={`${tr.fromId}-${tr.toId}-${idx}`} className="settlement-flow-card">
                   <div>
@@ -345,23 +391,121 @@ export function SettleReportsView({
                       {formatINR(tr.amount, settleMode === 'actual')}
                     </span>
                   </div>
-                  {canEdit && (
+                  <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <a
+                      href={upiUrl}
+                      className="btn-secondary btn-sm"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      <Smartphone size={14} aria-hidden="true" />
+                      UPI Pay
+                    </a>
                     <button
                       type="button"
-                      className="btn-green btn-sm"
-                      onClick={() =>
-                        onRecordSettlementTransfer(tr.fromId, tr.toId, round2(tr.amount))
-                      }
+                      className="btn-secondary btn-sm"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(payText);
+                          onNotify('Payment summary copied');
+                        } catch {
+                          onNotify('Could not copy');
+                        }
+                      }}
                     >
-                      <CheckCircle2 size={14} aria-hidden="true" />
-                      Mark Settled
+                      <Copy size={14} aria-hidden="true" />
+                      Copy
                     </button>
-                  )}
+                    {canEdit && (
+                      <button
+                        type="button"
+                        className="btn-green btn-sm"
+                        onClick={() =>
+                          onRecordSettlementTransfer(tr.fromId, tr.toId, round2(tr.amount))
+                        }
+                      >
+                        <CheckCircle2 size={14} aria-hidden="true" />
+                        Mark Settled
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
           </div>
         )}
+
+        {/* Per-Friend Simple Balance & WhatsApp Share */}
+        <h3 style={{ fontSize: '0.96rem', margin: '1.25rem 0 0.6rem' }}>
+          Friend-Wise Quick Summary &amp; WhatsApp Share
+        </h3>
+        <div className="kpi-grid">
+          {summary.individualRows.map((ind) => {
+            const hotelLine =
+              ind.hotelDue > 0
+                ? `Hotel Due (${summary.hotelManager.name}): ${formatINR(ind.hotelDue)}`
+                : `Hotel: Paid (${formatINR(ind.hotelPaid)})`;
+            const carLine =
+              ind.carDue > 0
+                ? `Car Due (${summary.carManager.name}): ${formatINR(ind.carDue)}`
+                : `Car: Paid (${formatINR(ind.carPaid)})`;
+            const waMsg = [
+              `*FRIENDS TRIP EXPENSE SUMMARY — ${ind.member.name}*`,
+              `Total Paid: ${formatINR(ind.totalPaid)} / ${formatINR(ind.totalRequired)}`,
+              hotelLine,
+              carLine,
+              `Total Pending Due: ${formatINR(ind.totalDue)}`,
+            ].join('\n');
+            const waUrl = `https://wa.me/?text=${encodeURIComponent(waMsg)}`;
+            return (
+              <div
+                key={ind.member.id}
+                className={`kpi-card ${ind.totalDue === 0 ? 'tone-green' : ind.totalPaid > 0 ? 'tone-orange' : 'tone-red'}`}
+              >
+                <div className="kpi-label">
+                  <span>{ind.member.name}</span>
+                  <span className="tabular">
+                    {ind.totalDue > 0 ? `Due ${formatINR(ind.totalDue)}` : 'Settled'}
+                  </span>
+                </div>
+                <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                  Paid {formatINR(ind.totalPaid)} of {formatINR(ind.totalRequired)}
+                  <br />
+                  {hotelLine} • {carLine}
+                </div>
+                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.25rem' }}>
+                  <a
+                    href={waUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-green btn-sm"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <MessageCircle size={14} aria-hidden="true" />
+                    WhatsApp
+                  </a>
+                  {ind.hotelDue > 0 && (
+                    <a
+                      href={`upi://pay?pn=${encodeURIComponent(summary.hotelManager.name)}&am=${ind.hotelDue}&cu=INR&tn=${encodeURIComponent(`${ind.member.name} Hotel share`)}`}
+                      className="btn-secondary btn-sm"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      UPI Hotel
+                    </a>
+                  )}
+                  {ind.carDue > 0 && (
+                    <a
+                      href={`upi://pay?pn=${encodeURIComponent(summary.carManager.name)}&am=${ind.carDue}&cu=INR&tn=${encodeURIComponent(`${ind.member.name} Car share`)}`}
+                      className="btn-secondary btn-sm"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      UPI Car
+                    </a>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </section>
 
       {/* Section 12: Reports and Export */}
@@ -386,7 +530,7 @@ export function SettleReportsView({
             <button
               type="button"
               className="btn-green btn-sm"
-              onClick={() => exportReportToExcel('all', state, summary)}
+              onClick={() => handleExportExcel('all')}
             >
               <FileSpreadsheet size={15} aria-hidden="true" />
               Export All (Excel)
@@ -434,10 +578,7 @@ export function SettleReportsView({
             <button
               type="button"
               className="btn-secondary btn-sm"
-              onClick={() => {
-                exportReportToExcel(selectedReport, state, summary);
-                onNotify('Excel report exported');
-              }}
+              onClick={() => handleExportExcel(selectedReport)}
             >
               <FileSpreadsheet size={15} aria-hidden="true" />
               Download Excel
@@ -619,6 +760,41 @@ export function SettleReportsView({
         </div>
       </section>
 
+      {/* Appearance & Theme Settings */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Appearance &amp; Theme</h2>
+            <p className="card-subtitle">
+              Follows your phone&apos;s System theme by default, or pin Light / Dark mode.
+            </p>
+          </div>
+          <div className="sub-pill-group" role="group" aria-label="Color theme preference">
+            {(
+              [
+                { id: 'system', label: 'System', icon: RefreshCw },
+                { id: 'light', label: 'Light', icon: Sun },
+                { id: 'dark', label: 'Dark', icon: Moon },
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`sub-pill-btn ${themePref === opt.id ? 'active' : ''}`}
+                  aria-pressed={themePref === opt.id}
+                  onClick={() => onChangeTheme(opt.id)}
+                >
+                  <Icon size={14} aria-hidden="true" />
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
       {/* Section 13: Persistent Data Storage, Backup & Restore */}
       <section className="card">
         <div className="card-header">
@@ -629,7 +805,9 @@ export function SettleReportsView({
               <strong>
                 {storageBackend === 'sqlite'
                   ? `SQLite ${dbInfo?.sqliteVersion ?? '3'} Database + Browser IndexedDB`
-                  : 'Browser IndexedDB (Local Persistent Storage)'}
+                  : storageBackend === 'indexeddb'
+                    ? 'Browser IndexedDB (Local Persistent Storage)'
+                    : 'In-Memory Fallback (Browser Storage Restricted)'}
               </strong>
               .
             </p>
@@ -644,6 +822,9 @@ export function SettleReportsView({
                 File: <code>{dbInfo.dbPath}</code> • Tables: members ({dbInfo.tables.members}),
                 transactions ({dbInfo.tables.transactions}), expenses ({dbInfo.tables.expenses}),
                 personal_expenses ({dbInfo.tables.personal_expenses})
+                {typeof dbInfo.tables.audit_log === 'number'
+                  ? `, audit_log (${dbInfo.tables.audit_log})`
+                  : ''}
               </div>
             </div>
           </div>
@@ -657,7 +838,7 @@ export function SettleReportsView({
 
           <button type="button" className="btn-secondary" onClick={handleDownloadBackup}>
             <Download size={16} aria-hidden="true" />
-            Manual Backup (.json)
+            Download Full Backup (.json)
           </button>
 
           {canEdit && (
@@ -727,6 +908,68 @@ export function SettleReportsView({
           </button>
         </div>
       </ModalDialog>
+
+      {/* Change Audit Log */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 id="audit-log-caption" className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+              <History size={18} aria-hidden="true" />
+              Change Audit Log ({auditEntries.length})
+            </h2>
+            <p className="card-subtitle">
+              Records who changed what and when across SQLite3 saves.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            disabled={auditLoading}
+            onClick={loadAudit}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            {auditLoading ? 'Refreshing…' : 'Refresh Log'}
+          </button>
+        </div>
+
+        {auditEntries.length === 0 ? (
+          <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.9rem' }}>
+            No edits recorded in the audit log yet.
+          </p>
+        ) : (
+          <div
+            tabIndex={0}
+            role="region"
+            aria-labelledby="audit-log-caption"
+            className="table-wrapper stack-mobile"
+          >
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Manager</th>
+                  <th scope="col">Action</th>
+                  <th scope="col">Summary</th>
+                  <th scope="col">Time</th>
+                </tr>
+              </thead>
+              <tbody>
+                {auditEntries.map((entry) => (
+                  <tr key={entry.id}>
+                    <th scope="row">{entry.actor}</th>
+                    <td data-label="Action">
+                      <span className="badge badge-neutral">{entry.action}</span>
+                    </td>
+                    <td data-label="Summary">{entry.summary}</td>
+                    <td data-label="Time" className="tabular">
+                      {new Date(entry.createdAt).toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* Only Saptarsi — Overall Trip Expenses at the end */}
       <SaptarsiOnlySection

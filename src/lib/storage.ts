@@ -6,6 +6,70 @@ const DB_VERSION = 1;
 const STORE_NAME = 'trip_state';
 const KEY = 'current';
 const LS_FALLBACK_KEY = 'friends_trip_expense_manager_state_v1';
+const LS_LAST_SYNC_KEY = 'friends_trip_last_sync_at';
+
+// Pure in-memory fallback when both IndexedDB and localStorage are blocked (in-app / private mode)
+let memoryCachedState: TripState | null = null;
+let memoryLastSyncedAt: string | null = null;
+
+export interface StorageDiagnostics {
+  indexedDbSupported: boolean;
+  indexedDbWritable: boolean;
+  localStorageWritable: boolean;
+  memoryFallbackOnly: boolean;
+  lastSyncedAt: string | null;
+}
+
+export async function probeStorageSupport(): Promise<StorageDiagnostics> {
+  const indexedDbSupported = typeof indexedDB !== 'undefined';
+  let indexedDbWritable = false;
+  let localStorageWritable = false;
+
+  if (indexedDbSupported) {
+    try {
+      const db = await openIDB();
+      db.close();
+      indexedDbWritable = true;
+    } catch {
+      indexedDbWritable = false;
+    }
+  }
+
+  try {
+    const k = '__ft_probe__';
+    localStorage.setItem(k, '1');
+    localStorage.removeItem(k);
+    localStorageWritable = true;
+  } catch {
+    localStorageWritable = false;
+  }
+
+  return {
+    indexedDbSupported,
+    indexedDbWritable,
+    localStorageWritable,
+    memoryFallbackOnly: !indexedDbWritable && !localStorageWritable,
+    lastSyncedAt: getLastSyncedAt(),
+  };
+}
+
+export function getLastSyncedAt(): string | null {
+  if (memoryLastSyncedAt) return memoryLastSyncedAt;
+  try {
+    return localStorage.getItem(LS_LAST_SYNC_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setLastSyncedAt(iso: string): void {
+  memoryLastSyncedAt = iso;
+  try {
+    localStorage.setItem(LS_LAST_SYNC_KEY, iso);
+  } catch {
+    // Ignore storage quota / private mode error
+  }
+}
 
 function openIDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -13,39 +77,69 @@ function openIDB(): Promise<IDBDatabase> {
       reject(new Error('IndexedDB unavailable'));
       return;
     }
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    const timer = window.setTimeout(() => {
+      reject(new Error('IndexedDB open timeout'));
+    }, 2500);
+    try {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME);
+        }
+      };
+      req.onsuccess = () => {
+        window.clearTimeout(timer);
+        resolve(req.result);
+      };
+      req.onerror = () => {
+        window.clearTimeout(timer);
+        reject(req.error ?? new Error('IndexedDB error'));
+      };
+      req.onblocked = () => {
+        window.clearTimeout(timer);
+        reject(new Error('IndexedDB blocked'));
+      };
+    } catch (err) {
+      window.clearTimeout(timer);
+      reject(err);
+    }
   });
 }
 
 export async function readFromIndexedDB(): Promise<TripState | null> {
   try {
     const db = await openIDB();
-    return await new Promise((resolve, reject) => {
+    const res = await new Promise<TripState | null>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
       const req = store.get(KEY);
       req.onsuccess = () => resolve((req.result as TripState) ?? null);
       req.onerror = () => reject(req.error);
     });
-  } catch {
-    try {
-      const raw = localStorage.getItem(LS_FALLBACK_KEY);
-      return raw ? (JSON.parse(raw) as TripState) : null;
-    } catch {
-      return null;
+    db.close();
+    if (res) {
+      memoryCachedState = res;
+      return res;
     }
+  } catch {
+    // Fall through to localStorage / memory
   }
+  try {
+    const raw = localStorage.getItem(LS_FALLBACK_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as TripState;
+      memoryCachedState = parsed;
+      return parsed;
+    }
+  } catch {
+    // Fall through to memory
+  }
+  return memoryCachedState;
 }
 
 export async function writeToIndexedDB(state: TripState): Promise<void> {
+  memoryCachedState = state;
   try {
     const db = await openIDB();
     await new Promise<void>((resolve, reject) => {
@@ -55,13 +149,14 @@ export async function writeToIndexedDB(state: TripState): Promise<void> {
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
     });
+    db.close();
   } catch {
     // Fallback below
   }
   try {
     localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(state));
   } catch {
-    // Ignore storage quota errors
+    // Ignore storage quota / private mode errors
   }
 }
 
@@ -75,6 +170,7 @@ export interface DbHealthInfo {
     transactions: number;
     expenses: number;
     personal_expenses: number;
+    audit_log?: number;
   };
 }
 
@@ -89,12 +185,15 @@ export interface AuthStatus {
 
 export interface LoadResult {
   state: TripState;
-  backend: 'sqlite' | 'indexeddb';
+  backend: 'sqlite' | 'indexeddb' | 'memory';
   dbInfo?: DbHealthInfo;
+  lastSyncedAt: string | null;
   recoveredFromLocal?: boolean;
   recoveredFromShareLink?: boolean;
   pendingLocalRecovery?: boolean;
+  offlineCached?: boolean;
   serverUnreachable?: boolean;
+  loadError?: string;
 }
 
 export function hasUserData(state: TripState): boolean {
@@ -127,9 +226,28 @@ export function shouldRecoverLocalOverServer(
   return !hasUserData(serverState) && hasUserData(localState);
 }
 
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = 12000,
+): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller
+    ? window.setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller?.signal,
+    });
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+  }
+}
+
 export async function fetchDbHealth(): Promise<DbHealthInfo | undefined> {
   try {
-    const res = await fetch(`/api/health?_t=${Date.now()}`, { cache: 'no-store' });
+    const res = await fetchWithTimeout(`/api/health?_t=${Date.now()}`, { cache: 'no-store' }, 8000);
     if (res.ok) {
       return (await res.json()) as DbHealthInfo;
     }
@@ -150,7 +268,11 @@ function normalizeState(state: TripState): TripState {
 
 export async function fetchAuthStatus(): Promise<AuthStatus> {
   try {
-    const res = await fetch(`/api/auth/me?_t=${Date.now()}`, { cache: 'no-store' });
+    const res = await fetchWithTimeout(
+      `/api/auth/me?_t=${Date.now()}`,
+      { cache: 'no-store', credentials: 'same-origin' },
+      8000,
+    );
     if (res.ok) {
       return (await res.json()) as AuthStatus;
     }
@@ -172,11 +294,16 @@ export async function loginManager(
   pin: string,
 ): Promise<{ ok: boolean; status?: AuthStatus; error?: string }> {
   try {
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ manager, pin }),
-    });
+    const res = await fetchWithTimeout(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ manager, pin }),
+      },
+      12000,
+    );
     const data = await res.json();
     if (!res.ok) {
       return { ok: false, error: data?.error || 'Sign-in failed' };
@@ -184,76 +311,113 @@ export async function loginManager(
     const status = await fetchAuthStatus();
     return { ok: true, status };
   } catch {
-    return { ok: false, error: 'Network error connecting to server.' };
+    return { ok: false, error: 'Network timeout connecting to server.' };
   }
 }
 
 export async function logoutManager(): Promise<AuthStatus> {
   try {
-    await fetch('/api/auth/logout', { method: 'POST' });
+    await fetchWithTimeout(
+      '/api/auth/logout',
+      { method: 'POST', credentials: 'same-origin' },
+      8000,
+    );
   } catch {
     // Ignore
   }
   return fetchAuthStatus();
 }
 
-async function fetchServerStateWithRetry(retries = 2): Promise<TripState | null> {
-  for (let attempt = 0; attempt <= retries; attempt++) {
+export type ServerFetchProgress = (info: {
+  waking: boolean;
+  attempt: number;
+  maxAttempts: number;
+}) => void;
+
+async function fetchServerStateWithRetry(
+  maxAttempts = 4,
+  onProgress?: ServerFetchProgress,
+): Promise<{ state: TripState | null; reason?: string }> {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const res = await fetch(`/api/state?_t=${Date.now()}`, { cache: 'no-store' });
+      const res = await fetchWithTimeout(
+        `/api/state?_t=${Date.now()}`,
+        { cache: 'no-store', credentials: 'same-origin' },
+        12000,
+      );
       if (res.ok) {
-        return normalizeState((await res.json()) as TripState);
+        return { state: normalizeState((await res.json()) as TripState) };
       }
-      // Retry on transient Render cold-start 502/503/504
-      if (res.status >= 502 && res.status <= 504 && attempt < retries) {
-        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+      if (res.status >= 500 && attempt < maxAttempts) {
+        onProgress?.({ waking: true, attempt, maxAttempts });
+        await new Promise((r) => setTimeout(r, 2000 * attempt));
         continue;
       }
-      return null;
-    } catch {
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+      return { state: null, reason: `Server returned HTTP ${res.status}` };
+    } catch (err) {
+      if (attempt < maxAttempts) {
+        onProgress?.({ waking: true, attempt, maxAttempts });
+        await new Promise((r) => setTimeout(r, 2000 * attempt));
         continue;
       }
-      return null;
+      const msg = err instanceof Error && err.name === 'AbortError'
+        ? 'Server wake-up timed out'
+        : 'Network unreachable';
+      return { state: null, reason: msg };
     }
   }
-  return null;
+  return { state: null, reason: 'Server did not respond in time' };
 }
 
 export async function loadInitialState(
   isAuthenticated = false,
   sharedLinkState: TripState | null = null,
+  onProgress?: ServerFetchProgress,
+  maxAttempts = 4,
 ): Promise<LoadResult> {
-  const localRaw = await readFromIndexedDB();
-  const localState = localRaw && isValidTripState(localRaw) ? normalizeState(localRaw) : null;
-  const serverState = await fetchServerStateWithRetry(2);
+  // Read-only viewers NEVER block on IndexedDB first; fetch live server state in parallel
+  const [serverRes, localRaw] = await Promise.all([
+    fetchServerStateWithRetry(maxAttempts, onProgress),
+    readFromIndexedDB().catch(() => null),
+  ]);
+
+  const localState =
+    localRaw && isValidTripState(localRaw) ? normalizeState(localRaw) : null;
+  const serverState = serverRes.state;
 
   if (serverState) {
-    // 1. If server restarted blank (e.g. Render free sleep) and local IndexedDB has user data
-    if (shouldRecoverLocalOverServer(serverState, localState)) {
-      if (isAuthenticated) {
-        const saved = await persistState(localState);
-        const health = await fetchDbHealth();
-        if (saved.backend === 'sqlite') {
-          return {
-            state: localState,
-            backend: 'sqlite',
-            dbInfo: health,
-            recoveredFromLocal: true,
-          };
-        }
+    const syncTime = new Date().toISOString();
+    setLastSyncedAt(syncTime);
+
+    // 1. Manager local recovery when ephemeral Render server restarted blank
+    if (isAuthenticated && shouldRecoverLocalOverServer(serverState, localState)) {
+      const saved = await persistState(localState);
+      const health = await fetchDbHealth();
+      if (saved.backend === 'sqlite') {
+        return {
+          state: saved.state ?? localState,
+          backend: 'sqlite',
+          dbInfo: health,
+          lastSyncedAt: syncTime,
+          recoveredFromLocal: true,
+        };
       }
+    }
+
+    if (!isAuthenticated && shouldRecoverLocalOverServer(serverState, localState)) {
+      // For read-only visitors, do NOT hide server state unless they previously signed in;
+      // still flag pendingLocalRecovery so a manager on this device sees the prompt.
       const health = await fetchDbHealth();
       return {
         state: localState,
         backend: 'sqlite',
         dbInfo: health,
+        lastSyncedAt: syncTime,
         pendingLocalRecovery: true,
       };
     }
 
-    // 2. If server is blank AND visitor opened a #trip=... share link, show shared snapshot!
+    // 2. If server is blank AND visitor opened a #trip=... share link, display shared snapshot
     if (!hasUserData(serverState) && sharedLinkState && hasUserData(sharedLinkState)) {
       if (isAuthenticated) {
         await persistState(sharedLinkState);
@@ -264,31 +428,54 @@ export async function loadInitialState(
         state: sharedLinkState,
         backend: 'sqlite',
         dbInfo: health,
+        lastSyncedAt: syncTime,
         recoveredFromShareLink: true,
       };
     }
 
     const health = await fetchDbHealth();
     await writeToIndexedDB(serverState);
-    return { state: serverState, backend: 'sqlite', dbInfo: health };
+    return {
+      state: serverState,
+      backend: 'sqlite',
+      dbInfo: health,
+      lastSyncedAt: syncTime,
+    };
   }
 
+  // Server failed / offline fallbacks (never silently pretend ₹0 is live!)
   if (sharedLinkState && hasUserData(sharedLinkState)) {
+    memoryCachedState = sharedLinkState;
     return {
       state: sharedLinkState,
-      backend: 'indexeddb',
+      backend: 'memory',
+      lastSyncedAt: getLastSyncedAt(),
       recoveredFromShareLink: true,
       serverUnreachable: true,
     };
   }
 
   if (localState) {
-    return { state: localState, backend: 'indexeddb', serverUnreachable: true };
+    return {
+      state: localState,
+      backend: 'indexeddb',
+      lastSyncedAt: getLastSyncedAt(),
+      offlineCached: true,
+      serverUnreachable: true,
+    };
   }
 
   const initial = createInitialState();
-  await writeToIndexedDB(initial);
-  return { state: initial, backend: 'indexeddb', serverUnreachable: true };
+  memoryCachedState = initial;
+  return {
+    state: initial,
+    backend: 'memory',
+    lastSyncedAt: getLastSyncedAt(),
+    serverUnreachable: true,
+    loadError:
+      serverRes.reason ||
+      'Unable to reach the server right now. Tap Retry to wake the server.',
+  };
 }
 
 export async function persistState(
@@ -301,11 +488,16 @@ export async function persistState(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch('/api/state', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(stamped),
-      });
+      const res = await fetchWithTimeout(
+        '/api/state',
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify(stamped),
+        },
+        12000,
+      );
       if (res.status === 401) {
         const errData = await res.json().catch(() => ({}));
         return {
@@ -315,10 +507,11 @@ export async function persistState(
       }
       if (res.ok) {
         const serverSaved = normalizeState((await res.json()) as TripState);
+        setLastSyncedAt(new Date().toISOString());
         await writeToIndexedDB(serverSaved);
         return { backend: 'sqlite', state: serverSaved };
       }
-      if (res.status >= 502 && res.status <= 504 && attempt === 0) {
+      if (res.status >= 500 && attempt === 0) {
         await new Promise((r) => setTimeout(r, 1500));
         continue;
       }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowLeftRight,
   Calculator,
   Check,
@@ -12,7 +13,9 @@ import {
   RefreshCw,
   Share2,
   ShieldCheck,
+  Undo2,
   Wallet,
+  WifiOff,
 } from 'lucide-react';
 import type {
   Expense,
@@ -44,7 +47,8 @@ import { DashboardView } from './components/DashboardView';
 import { CollectionsView } from './components/CollectionsView';
 import { TransfersView } from './components/TransfersView';
 import { ExpensesView } from './components/ExpensesView';
-import { SettleReportsView } from './components/SettleReportsView';
+import { SettleReportsView, type ThemePreference } from './components/SettleReportsView';
+import { DiagnosticsView } from './components/DiagnosticsView';
 import { TransactionModal, type TransactionDraft } from './components/TransactionModal';
 import { ExpenseModal, type ExpenseDraft } from './components/ExpenseModal';
 import {
@@ -55,6 +59,58 @@ import { ManagerAuthModal } from './components/ManagerAuthModal';
 import { ModalDialog } from './components/ModalDialog';
 
 type NavTab = 'overview' | 'collections' | 'transfers' | 'expenses' | 'settle';
+
+function readInitialThemePref(): ThemePreference {
+  try {
+    const val = localStorage.getItem('color-scheme');
+    if (val === 'light' || val === 'dark') return val;
+  } catch {
+    // Ignore storage block
+  }
+  return 'system';
+}
+
+function applyThemePref(pref: ThemePreference): void {
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (pref === 'system') {
+    meta?.setAttribute('content', 'light dark');
+    document.documentElement.removeAttribute('data-theme');
+    try {
+      localStorage.removeItem('color-scheme');
+    } catch {
+      // Ignore
+    }
+  } else {
+    meta?.setAttribute('content', pref);
+    document.documentElement.setAttribute('data-theme', pref);
+    try {
+      localStorage.setItem('color-scheme', pref);
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+function cloneTripState(s: TripState): TripState {
+  if (typeof structuredClone === 'function') {
+    return structuredClone(s);
+  }
+  return JSON.parse(JSON.stringify(s)) as TripState;
+}
+
+function formatSyncTime(iso: string | null | undefined): string {
+  if (!iso) return 'Not synced yet';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'Recently';
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
+      ' (' +
+      d.toLocaleDateString() +
+      ')';
+  } catch {
+    return iso;
+  }
+}
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; shortLabel: string; icon: typeof LayoutDashboard }> = [
   { id: 'overview', label: 'Dashboard', shortLabel: 'Home', icon: LayoutDashboard },
@@ -67,7 +123,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; shortLabel: string; icon: ty
 export function App() {
   const [state, setState] = useState<TripState>(createInitialState);
   const [loaded, setLoaded] = useState(false);
-  const [storageBackend, setStorageBackend] = useState<'sqlite' | 'indexeddb'>('indexeddb');
+  const [storageBackend, setStorageBackend] = useState<'sqlite' | 'indexeddb' | 'memory'>('indexeddb');
   const [dbInfo, setDbInfo] = useState<DbHealthInfo | undefined>(undefined);
   const [saveLabel, setSaveLabel] = useState('Loading…');
   const [auth, setAuth] = useState<AuthStatus>({
@@ -80,12 +136,25 @@ export function App() {
   });
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [pendingSyncWarning, setPendingSyncWarning] = useState(false);
+  const [wakingInfo, setWakingInfo] = useState<{ attempt: number; maxAttempts: number } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [offlineCached, setOfflineCached] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [shareWarning, setShareWarning] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [canUndo, setCanUndo] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(
+    () =>
+      window.location.pathname === '/diagnostics' ||
+      window.location.search.includes('diagnostics=1'),
+  );
+  const [themePref, setThemePref] = useState<ThemePreference>(readInitialThemePref);
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [toast, setToast] = useState('');
 
   const stateRef = useRef<TripState>(state);
   stateRef.current = state;
+  const undoStackRef = useRef<TripState[]>([]);
   const pendingLocalSyncRef = useRef(false);
   const inFlightSavesRef = useRef(0);
   const saveEpochRef = useRef(0);
@@ -119,6 +188,23 @@ export function App() {
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
   }, [txModalOpen, expModalOpen, pexpModalOpen, authModalOpen]);
 
+  const handleChangeTheme = useCallback((next: ThemePreference) => {
+    setThemePref(next);
+    applyThemePref(next);
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'color-scheme') {
+        const next = readInitialThemePref();
+        setThemePref(next);
+        applyThemePref(next);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
   const refreshFromServer = useCallback(
     async (quiet = false) => {
       if (
@@ -134,7 +220,14 @@ export function App() {
         const authRes = await fetchAuthStatus();
         setAuth(authRes);
         const shared = await readStateFromUrlHash();
-        const res = await loadInitialState(authRes.authenticated, shared);
+        if (shared.error) setShareWarning(shared.error);
+        const res = await loadInitialState(
+          authRes.authenticated,
+          shared.state,
+          quiet ? undefined : (info) => setWakingInfo({ attempt: info.attempt, maxAttempts: info.maxAttempts }),
+          quiet ? 1 : 4,
+        );
+        setWakingInfo(null);
         // Never overwrite newer local or in-flight edits that happened while fetching
         if (
           pendingLocalSyncRef.current ||
@@ -148,15 +241,22 @@ export function App() {
         setState(res.state);
         setStorageBackend(res.backend);
         setDbInfo(res.dbInfo);
+        setLastSyncedAt(res.lastSyncedAt);
+        setOfflineCached(Boolean(res.offlineCached));
+        setLoadError(res.loadError ?? null);
         setPendingSyncWarning(Boolean(res.pendingLocalRecovery));
         setSaveLabel(
           res.pendingLocalRecovery
             ? 'Local Only (Sign In to Sync)'
-            : res.backend === 'sqlite'
-              ? 'Synced (SQLite3)'
-              : 'Local DB Only',
+            : res.offlineCached
+              ? 'Offline Cached View'
+              : res.backend === 'sqlite'
+                ? 'Synced (SQLite3)'
+                : res.backend === 'memory'
+                  ? 'Memory Fallback'
+                  : 'Local DB Only',
         );
-        if (!quiet) notify('Synced latest trip data from server');
+        if (!quiet && !res.loadError) notify('Synced latest trip data from server');
       } finally {
         if (!quiet) setRefreshing(false);
       }
@@ -164,37 +264,54 @@ export function App() {
     [isActivelyEditing, notify],
   );
 
-  useEffect(() => {
-    let active = true;
-    Promise.all([fetchAuthStatus(), readStateFromUrlHash()]).then(([authRes, shared]) => {
-      if (!active) return;
-      setAuth(authRes);
-      loadInitialState(authRes.authenticated, shared).then((res) => {
-        if (!active) return;
-        stateRef.current = res.state;
-        setState(res.state);
-        setStorageBackend(res.backend);
-        setDbInfo(res.dbInfo);
-        setPendingSyncWarning(Boolean(res.pendingLocalRecovery));
-        setSaveLabel(
-          res.pendingLocalRecovery
-            ? 'Local Only (Sign In to Sync)'
-            : res.backend === 'sqlite'
-              ? 'Synced (SQLite3)'
+  const runInitialBoot = useCallback(async () => {
+    setLoaded(false);
+    setLoadError(null);
+    setWakingInfo(null);
+    const [authRes, shared] = await Promise.all([
+      fetchAuthStatus(),
+      readStateFromUrlHash(),
+    ]);
+    if (shared.error) setShareWarning(shared.error);
+    setAuth(authRes);
+
+    const res = await loadInitialState(
+      authRes.authenticated,
+      shared.state,
+      (info) => setWakingInfo({ attempt: info.attempt, maxAttempts: info.maxAttempts }),
+      4,
+    );
+    setWakingInfo(null);
+    stateRef.current = res.state;
+    setState(res.state);
+    setStorageBackend(res.backend);
+    setDbInfo(res.dbInfo);
+    setLastSyncedAt(res.lastSyncedAt);
+    setOfflineCached(Boolean(res.offlineCached));
+    setLoadError(res.loadError ?? null);
+    setPendingSyncWarning(Boolean(res.pendingLocalRecovery));
+    setSaveLabel(
+      res.pendingLocalRecovery
+        ? 'Local Only (Sign In to Sync)'
+        : res.offlineCached
+          ? 'Offline Cached View'
+          : res.backend === 'sqlite'
+            ? 'Synced (SQLite3)'
+            : res.backend === 'memory'
+              ? 'Memory Fallback'
               : 'Local DB Only',
-        );
-        setLoaded(true);
-        if (res.recoveredFromLocal) {
-          notify('Restored saved local trip data to SQLite3');
-        } else if (res.recoveredFromShareLink) {
-          notify('Loaded trip data from shared link');
-        }
-      });
-    });
-    return () => {
-      active = false;
-    };
+    );
+    setLoaded(true);
+    if (res.recoveredFromLocal) {
+      notify('Restored saved local trip data to SQLite3');
+    } else if (res.recoveredFromShareLink) {
+      notify('Loaded trip data from shared link');
+    }
   }, [notify]);
+
+  useEffect(() => {
+    runInitialBoot();
+  }, [runInitialBoot]);
 
   const canEdit = auth.authenticated;
 
@@ -253,11 +370,16 @@ export function App() {
   ]);
 
   const commitState = useCallback(
-    (updater: (prev: TripState) => TripState) => {
+    (updater: (prev: TripState) => TripState, recordUndo = true) => {
       if (!auth.authenticated) {
         setAuthModalOpen(true);
         notify('Only Saptarsi or Krisanu can sign in to make changes');
         return;
+      }
+
+      if (recordUndo) {
+        undoStackRef.current = [...undoStackRef.current.slice(-9), cloneTripState(stateRef.current)];
+        setCanUndo(true);
       }
 
       const next: TripState = {
@@ -294,6 +416,9 @@ export function App() {
           }
           pendingLocalSyncRef.current = false;
           lastSavedAtRef.current = Date.now();
+          setLastSyncedAt(new Date().toISOString());
+          setOfflineCached(false);
+          setLoadError(null);
           setPendingSyncWarning(false);
           setStorageBackend('sqlite');
           setSaveLabel('Synced (SQLite3)');
@@ -308,12 +433,20 @@ export function App() {
     [auth.authenticated, auth.managerLabel, notify],
   );
 
+  const handleUndoLastEdit = useCallback(() => {
+    const prevSnapshot = undoStackRef.current.pop();
+    setCanUndo(undoStackRef.current.length > 0);
+    if (!prevSnapshot) return;
+    commitState(() => prevSnapshot, false);
+    notify('Reverted last change');
+  }, [commitState, notify]);
+
   const handleManagerAuthenticated = async (status: AuthStatus) => {
     setAuth(status);
     // If current device already holds user data that the server lost on restart, push it to SQLite3 immediately
     const shared = await readStateFromUrlHash();
     const currentLocal = stateRef.current;
-    const res = await loadInitialState(status.authenticated, shared);
+    const res = await loadInitialState(status.authenticated, shared.state);
 
     if (hasUserData(currentLocal) && !hasUserData(res.state)) {
       const synced = await persistState({
@@ -606,8 +739,9 @@ export function App() {
                   <Check size={12} aria-hidden="true" />
                   {saveLabel}
                 </span>
+                <span>• Last updated at {formatSyncTime(lastSyncedAt || state.updatedAt)}</span>
                 {state.lastEditedBy && (
-                  <span>• Updated by {state.lastEditedBy}</span>
+                  <span>by {state.lastEditedBy}</span>
                 )}
               </div>
             </div>
@@ -639,6 +773,16 @@ export function App() {
                   <ShieldCheck size={14} aria-hidden="true" />
                   {auth.managerLabel}
                 </span>
+                {canUndo && (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={handleUndoLastEdit}
+                  >
+                    <Undo2 size={14} aria-hidden="true" />
+                    Undo
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn-blue btn-sm"
@@ -705,11 +849,106 @@ export function App() {
 
       <main className="main-content">
         {!loaded ? (
-          <div className="card">
-            <p style={{ margin: 0 }}>Loading trip database…</p>
+          <div className="stack" aria-busy="true" aria-label="Loading trip data">
+            {wakingInfo && (
+              <div className="alert-banner alert-info">
+                <RefreshCw size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>
+                  <strong>Server waking up, retrying ({wakingInfo.attempt}/{wakingInfo.maxAttempts})…</strong>{' '}
+                  Free hosting takes 20–40 seconds to wake from sleep.
+                </span>
+              </div>
+            )}
+            <div className="kpi-grid">
+              {[1, 2, 3, 4].map((n) => (
+                <div key={n} className="kpi-card">
+                  <div className="skeleton" style={{ height: 14, width: '55%' }} />
+                  <div className="skeleton" style={{ height: 28, width: '75%', marginTop: 8 }} />
+                  <div className="skeleton" style={{ height: 12, width: '65%', marginTop: 6 }} />
+                </div>
+              ))}
+            </div>
+            <div className="card">
+              <div className="skeleton" style={{ height: 20, width: '40%', marginBottom: 14 }} />
+              <div className="skeleton" style={{ height: 160, width: '100%' }} />
+            </div>
           </div>
+        ) : loadError ? (
+          <div className="card" style={{ textAlign: 'center', padding: '2rem 1.25rem' }}>
+            <WifiOff size={36} color="var(--red)" aria-hidden="true" style={{ marginBottom: '0.75rem' }} />
+            <h2 className="card-title">Could Not Load Trip Data</h2>
+            <p className="card-subtitle" style={{ maxWidth: 480, margin: '0.5rem auto 1.25rem' }}>
+              {loadError}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+              <button type="button" className="btn-blue" onClick={runInitialBoot}>
+                <RefreshCw size={16} aria-hidden="true" />
+                Retry Connection
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setShowDiagnostics(true)}
+              >
+                <Activity size={16} aria-hidden="true" />
+                Open Diagnostics
+              </button>
+            </div>
+          </div>
+        ) : showDiagnostics ? (
+          <DiagnosticsView
+            summary={summary}
+            storageBackend={storageBackend}
+            lastSyncedAt={lastSyncedAt}
+            onBackHome={() => {
+              setShowDiagnostics(false);
+              if (window.location.pathname === '/diagnostics') {
+                window.history.replaceState(null, '', '/');
+              }
+            }}
+            onNotify={notify}
+          />
         ) : (
           <>
+            {/* Sticky Mobile Summary Card */}
+            <div className="mobile-sticky-summary" aria-label="Quick trip totals">
+              <div className="sticky-stat">
+                <span className="sticky-stat-label">Total</span>
+                <span className="sticky-stat-val tabular">{formatINR(summary.totalTripBudget)}</span>
+              </div>
+              <div className="sticky-stat">
+                <span className="sticky-stat-label">Paid</span>
+                <span className="sticky-stat-val tabular" style={{ color: 'var(--green)' }}>
+                  {formatINR(summary.totalAmountCollected)}
+                </span>
+              </div>
+              <div className="sticky-stat">
+                <span className="sticky-stat-label">Due</span>
+                <span
+                  className="sticky-stat-val tabular"
+                  style={{ color: summary.totalPendingAmount > 0 ? 'var(--red)' : 'var(--green)' }}
+                >
+                  {formatINR(summary.totalPendingAmount)}
+                </span>
+              </div>
+            </div>
+
+            {shareWarning && (
+              <div className="alert-banner alert-warn" style={{ marginBottom: '1rem' }}>
+                <span>
+                  <strong>Share Link Warning:</strong> {shareWarning} Showing server data instead.
+                </span>
+              </div>
+            )}
+            {offlineCached && (
+              <div className="alert-banner alert-info" style={{ marginBottom: '1rem' }}>
+                <WifiOff size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>
+                  <strong>Offline Read-Only View:</strong> Showing last synced data from{' '}
+                  {formatSyncTime(lastSyncedAt)}.
+                </span>
+              </div>
+            )}
             {pendingSyncWarning && (
               <div className="alert-banner alert-warn" style={{ marginBottom: '1rem' }}>
                 <span>
@@ -844,6 +1083,8 @@ export function App() {
                 storageBackend={storageBackend}
                 dbInfo={dbInfo}
                 canEdit={canEdit}
+                themePref={themePref}
+                onChangeTheme={handleChangeTheme}
                 onUpdateMembers={handleUpdateMembers}
                 onUpdateConfig={handleUpdateConfig}
                 onRecordSettlementTransfer={handleRecordSettlementTransfer}
@@ -878,6 +1119,22 @@ export function App() {
         )}
       </main>
 
+      <footer className="app-footer">
+        <span>
+          FRIENDS TRIP EXPENSE MANAGER • Last updated at {formatSyncTime(lastSyncedAt || state.updatedAt)}
+        </span>
+        <button
+          type="button"
+          className="btn-secondary btn-sm"
+          onClick={() => {
+            setShowDiagnostics((v) => !v);
+          }}
+        >
+          <Activity size={13} aria-hidden="true" />
+          {showDiagnostics ? 'Hide Diagnostics' : 'Diagnostics'}
+        </button>
+      </footer>
+
       {/* Mobile Bottom Navigation */}
       <nav className="bottom-nav" aria-label="Mobile navigation">
         {NAV_ITEMS.map((item) => {
@@ -903,6 +1160,7 @@ export function App() {
         onClose={() => setTxModalOpen(false)}
         members={state.members}
         config={state.config}
+        existingTransactions={state.transactions}
         initialDraft={txDraft}
         onSave={handleSaveTransaction}
       />

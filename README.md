@@ -1,8 +1,8 @@
 # FRIENDS TRIP EXPENSE MANAGER
 
-A full-stack, mobile-friendly web application for **7 friends** to track, manage, calculate, and settle trip-related payments and expenses in Indian Rupees (`₹`).
+A full-stack, mobile-friendly **Progressive Web App (PWA)** for **7 friends** to track, manage, calculate, and settle trip-related payments and expenses in Indian Rupees (`₹`).
 
-Built with **React + TypeScript + Vite**, backed by a **Node.js 24 HTTP API** and a normalized **SQLite3** database (`node:sqlite`), with automatic **IndexedDB** caching, **Manager PIN access control**, and **PDF / Excel** report exports.
+Built with **React 19 + TypeScript + Vite 8** (with `@vitejs/plugin-legacy` for older Android WebViews & iOS Safari), backed by a **Node.js 24 HTTP API** and a normalized **SQLite3** database (`node:sqlite`), with automatic **IndexedDB / memory** fallback, **Manager PIN access control**, **dark mode**, and lazy-loaded **PDF / Excel** report exports.
 
 ---
 
@@ -15,47 +15,38 @@ Built with **React + TypeScript + Vite**, backed by a **Node.js 24 HTTP API** an
   - **Car Collection – Saptarsi** (Manager: Saptarsi, 4 Days): `₹2,000`/person × 7 = **₹14,000**
   - **Total Trip Budget**: **₹35,000** (`₹5,000`/person)
   - Hotel and Car collections are strictly separated, with one-tap **Pay** and **Mark All Paid** actions.
+- **Mobile-First UX & Dark Mode**
+  - Sticky mobile summary bar (`Total`, `Paid`, `Due`), `44px+` touch targets, stacked card layouts on small screens, and **System / Light / Dark** theme support (`color-scheme: light dark`).
+  - Loading skeletons, *"Server waking up, retrying..."* cold-start status, and explicit Retry error screen so numbers never silently default to `₹0`.
 - **Individual Payment Tracking Table**
   - Inline-editable `Hotel Paid` and `Car Paid` cells with automatic `Hotel Due`, `Car Due`, `Total Paid`, `Total Due`, and `Status` (`Paid`, `Partially Paid`, `Pending`) recalculation.
-- **Who Paid Whom? & Payment History**
-  - Records friend-to-friend transfers (with Sender, Receiver, Amount, Method `Cash`/`UPI`/`Bank`, Date, Purpose `Hotel`/`Car`/`Other`, optional Transaction ID, and Notes) without double-counting them as trip expenses.
+- **Who Paid Whom?, Warnings & Payment History**
+  - Records friend-to-friend transfers without double-counting them as trip expenses.
+  - Inline confirmation warnings for duplicate entries or payments exceeding remaining due.
   - Filterable by Member, Payment Manager, Purpose, Cash/Online mode, Date, and Paid/Pending status.
 - **Cash & Online Payment Tracker**
   - Tracks Cash and Online (`UPI` + `Bank`) totals received by Krisanu and Saptarsi, remaining Cash in hand, Online balances, and Pending collections.
-- **Expense Management**
-  - Add, edit, and delete actual Hotel expenses (`Hotel booking`, `Room charges`, `Additional hotel charges`) and Car expenses (`Vehicle booking`, `Driver charges`, `Fuel`, `Parking`, `Toll charges`, `Other transport expenses`).
-- **Automatic Balance Calculator & Settlement System**
-  - Supports **Budget Mode** (`₹5,000`/person) and **Actual Split Mode** (`Total Actual Expenses ÷ 7`), calculates refunds for overpayments, and minimizes settlement transfers.
-- **Only Saptarsi — Overall Trip Expenses**
-  - Private personal-only expense tracker (`Food & Drinks`, `Shopping`, `Sightseeing & Tickets`, `Local Transport`, `Other Personal`) strictly for Saptarsi that never affects the 7-way group split.
-- **Reports & Exports (PDF & Excel)**
-  - Preview and export 7 reports (individually or all-in-one) as `.pdf` (bundled with `NotoSans-Regular.ttf` for native `₹` rendering) and `.xlsx`:
-    1. Hotel Collection Report
-    2. Car Collection Report
-    3. Member-wise Payment Report
-    4. Cash and Online Report
-    5. Pending Payment Report
-    6. Final Trip Settlement Report
-    7. Only Saptarsi Overall Expenses Report
-- **Manager-Only Editing + Public Read-Only Mode**
-  - All friends can view live balances and export reports without signing in.
-  - Only **Saptarsi** and **Krisanu** can sign in via secret PIN (`HttpOnly` HMAC-SHA256 signed cookie + rate limiting) to add, edit, or delete data.
-- **Multi-Friend Live Sync & Share Links**
-  - Auto-refreshes every 20s and on tab focus, retries transient cold starts, protects unsynced local IndexedDB data, and generates compressed `#trip=...` share links.
+- **Expense Management & Only Saptarsi Personal Expenses**
+  - Add, edit, and delete actual Hotel/Car expenses, plus **Only Saptarsi — Overall Trip Expenses** (private personal-only tracker not split with the group).
+- **Settlement, UPI Deep Links & WhatsApp Share**
+  - Supports **Budget Mode** (`₹5,000`/person) and **Actual Split Mode** (`Total Actual Expenses ÷ 7`) with minimized settlement transfers.
+  - Includes **UPI Pay** (`upi://pay`) links, one-tap copy, and **WhatsApp** personal balance summary sharing for every friend.
+- **Undo, Audit Log & Lazy-Loaded PDF/Excel Exports**
+  - **Undo** button for recent manager edits and persistent SQLite `audit_log` (`/api/audit`) tracking who changed what and when.
+  - Lazy-loads `jspdf` (`NotoSans-Regular.ttf` for `₹`) and `xlsx` only when exporting any of the 7 reports.
+- **PWA, Offline Read-Only View & Diagnostics**
+  - Installable via `manifest.webmanifest` and `sw.js` (Network-First for HTML & `/api/state`, caching the latest read-only snapshot with a `"Last updated at..."` label).
+  - Hidden **`/diagnostics`** page (also linked from the footer) displaying browser UA, storage support (`IndexedDB`, `localStorage`, memory fallback), API latency, SQLite table counts, and last sync time.
 
 ---
 
 ## Tech Stack
 
-- **Frontend**: React 18, TypeScript, Vite 6, Lucide Icons, `jspdf` + `jspdf-autotable`, `xlsx`
+- **Frontend**: React 19, TypeScript (strict), Vite 8 + `@vitejs/plugin-legacy`, `fflate`, Lucide Icons, lazy-loaded `jspdf` + `jspdf-autotable` + `xlsx`
 - **Backend**: Node.js 24 (`node:http`, `node:crypto`, `node:sqlite`)
-- **Database**: SQLite3 (`data/trip.sqlite3`) with 5 relational tables:
-  - `trip_config`
-  - `members`
-  - `transactions`
-  - `expenses`
-  - `personal_expenses`
-- **Testing**: Vitest + TypeScript (`tsc --noEmit`)
+- **Database**: SQLite3 (`data/trip.sqlite3`) with additive migrations (`server/migrations.js`) and tables:
+  - `trip_config`, `members`, `transactions`, `expenses`, `personal_expenses`, `audit_log`, `schema_migrations`
+- **Testing**: Vitest 5 + TypeScript (`tsc --noEmit`) + DB verification (`scripts/verify-db.mjs`)
 
 ---
 
@@ -64,13 +55,11 @@ Built with **React + TypeScript + Vite**, backed by a **Node.js 24 HTTP API** an
 ### Prerequisites
 - **Node.js `>= 24.0.0`** (required for built-in `node:sqlite`)
 
-### 1. Install dependencies
+### 1. Install & Configure
 ```bash
 npm install
 ```
-
-### 2. Configure environment variables
-Copy `.env.example` to `.env` (`.env` is gitignored and never pushed to GitHub):
+Copy `.env.example` to `.env` (never commit `.env`):
 ```env
 NODE_ENV=development
 PORT=3000
@@ -80,36 +69,34 @@ SESSION_SECRET=change-this-local-secret
 DB_PATH=./data/trip.sqlite3
 ```
 
-### 3. Run in development or production mode
-- **Development** (Vite dev server + API server on `3001`):
-  ```bash
-  npm run dev
-  ```
-- **Production build & run** (serves built app + API on `http://localhost:3000`):
-  ```bash
-  npm run build
-  npm start
-  ```
+### 2. Run
+- **Development**: `npm run dev`
+- **Production build & serve**: `npm run build && npm start`
 
-### 4. Run tests & typecheck
+### 3. Verify & Database Backup Checks
 ```bash
 npm run typecheck
 npm test
+npm run verify:db
 ```
+- Automatic pre-migration SQLite backups are stored in `data/backups/`.
+- You can download a portable JSON snapshot anytime via **Settle & Reports → Download Full Backup (.json)**.
+
+---
+
+## How to Test on an Older Phone or In-App Browser
+
+1. **Same Wi-Fi LAN test**: Run `npm run build && npm start`, find your PC's local IP (e.g. `http://192.168.1.x:3000`), and open it on an older Android phone (Android 7+/Chrome WebView) or iPhone (iOS 12+ Safari).
+2. **In-app / Private Browser test**: Paste the live Render link inside a WhatsApp chat or open in Safari Private / Chrome Incognito to verify read-only mode works even when `IndexedDB` or `localStorage` is restricted (falls back to memory cleanly).
+3. **Share-link decompression test**: Tap **Share** on a modern device, send the `#trip=gz...` link to an older phone without `DecompressionStream`, and confirm balances load via the bundled `fflate` fallback.
+4. **Diagnostics screenshot**: Visit **`/diagnostics`** (or tap **Diagnostics** in the app footer) on the phone to inspect `API Status`, `Storage Support`, `Platform Capabilities`, and `Last Sync` time.
 
 ---
 
 ## Deploy on Render (Free Plan)
 
-This repository includes [render.yaml](./render.yaml) and [.node-version](./.node-version) (`24.20.0`).
-
-1. Push to GitHub and create a **Blueprint** or **Web Service** on Render:
-   - **Build Command**: `npm install --include=dev && npm run build`
-   - **Start Command**: `NODE_ENV=production node server/index.js`
-   - **Health Check Path**: `/api/health`
-2. In **Render Dashboard → Environment**, set your secret environment variables:
-   - `SAPTARSI_PIN` — Saptarsi's secret Manager PIN
-   - `KRISANU_PIN` — Krisanu's secret Manager PIN
-   - `SESSION_SECRET` — strong random string (auto-generated when using `render.yaml`)
-
-> **Note on Render Free Tier:** Free instances use an ephemeral filesystem that resets `data/trip.sqlite3` after ~15 minutes of inactivity or redeploys. When Saptarsi or Krisanu signs in, local IndexedDB data automatically re-syncs to SQLite3; you can also use the **Share** button (`#trip=...` URL) or **Manual Backup (.json)** anytime.
+1. Push to GitHub — [render.yaml](./render.yaml) and [.node-version](./.node-version) (`24.20.0`) handle build & start commands.
+2. In **Render Dashboard → Environment**, set:
+   - `SAPTARSI_PIN`
+   - `KRISANU_PIN`
+   - `SESSION_SECRET` (auto-generated by Blueprint)

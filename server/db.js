@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { loadLocalEnv } from './auth.js';
+import { createDatabaseBackup, runMigrations } from './migrations.js';
 
 loadLocalEnv();
 
@@ -85,6 +86,8 @@ try {
 } catch {
   // Column already exists
 }
+
+runMigrations(db, DB_PATH);
 
 export function defaultState() {
   return {
@@ -347,12 +350,45 @@ export function saveFullState(state) {
   return getFullState();
 }
 
+export function appendAuditEntry(actor, action, summary, details = {}) {
+  try {
+    db.prepare(
+      `INSERT INTO audit_log (actor, action, summary, details_json, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run(
+      actor || 'System',
+      action,
+      summary,
+      JSON.stringify(details),
+      new Date().toISOString(),
+    );
+  } catch {
+    // Do not fail primary save if audit insert encounters an issue
+  }
+}
+
+export function getAuditLog(limit = 60) {
+  return db
+    .prepare(
+      `SELECT id, actor, action, summary, details_json AS detailsJson, created_at AS createdAt
+       FROM audit_log
+       ORDER BY id DESC
+       LIMIT ?`,
+    )
+    .all(limit);
+}
+
+export function createSnapshotBackup() {
+  return createDatabaseBackup(DB_PATH, 'manual', db);
+}
+
 export function getHealthStats() {
   const versionRow = db.prepare('SELECT sqlite_version() AS version').get();
   const membersCnt = db.prepare('SELECT COUNT(*) AS cnt FROM members').get().cnt;
   const txCnt = db.prepare('SELECT COUNT(*) AS cnt FROM transactions').get().cnt;
   const expCnt = db.prepare('SELECT COUNT(*) AS cnt FROM expenses').get().cnt;
   const pexpCnt = db.prepare('SELECT COUNT(*) AS cnt FROM personal_expenses').get().cnt;
+  const auditCnt = db.prepare('SELECT COUNT(*) AS cnt FROM audit_log').get().cnt;
 
   return {
     ok: true,
@@ -364,6 +400,7 @@ export function getHealthStats() {
       transactions: txCnt,
       expenses: expCnt,
       personal_expenses: pexpCnt,
+      audit_log: auditCnt,
     },
   };
 }

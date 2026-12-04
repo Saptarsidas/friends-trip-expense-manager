@@ -161,12 +161,22 @@ export function round2(n: number): number {
 }
 
 export function formatINR(amount: number, showDecimals = false): string {
-  const abs = Math.abs(amount);
-  const formatted = new Intl.NumberFormat('en-IN', {
-    minimumFractionDigits: showDecimals ? 2 : Number.isInteger(round2(abs)) ? 0 : 2,
-    maximumFractionDigits: 2,
-  }).format(round2(abs));
-  return amount < -0.005 ? `-₹${formatted}` : `₹${formatted}`;
+  const safe = Number.isFinite(amount) ? round2(amount) : 0;
+  const isNeg = safe < -0.005;
+  const abs = Math.abs(safe);
+  const useDecimals = showDecimals || !Number.isInteger(abs);
+  const fixed = useDecimals ? abs.toFixed(2) : String(Math.round(abs));
+  const [intPart, decPart] = fixed.split('.');
+
+  let grouped = intPart;
+  if (intPart.length > 3) {
+    const lastThree = intPart.slice(-3);
+    const rest = intPart.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',');
+    grouped = `${rest},${lastThree}`;
+  }
+
+  const body = decPart !== undefined ? `${grouped}.${decPart}` : grouped;
+  return isNeg ? `-₹${body}` : `₹${body}`;
 }
 
 export function computeStatus(paid: number, required: number): PaymentStatus {

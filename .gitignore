@@ -2,6 +2,7 @@ node_modules/
 dist/
 data/*.sqlite3*
 data/*.db*
+data/backups/
 .env
 .DS_Store
 *.log

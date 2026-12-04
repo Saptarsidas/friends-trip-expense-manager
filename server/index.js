@@ -14,7 +14,9 @@ import {
   verifySessionFromRequest,
 } from './auth.js';
 import {
+  appendAuditEntry,
   DB_PATH,
+  getAuditLog,
   getFullState,
   getHealthStats,
   isValidState,
@@ -70,6 +72,7 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
@@ -100,6 +103,33 @@ function serveStatic(req, res) {
   fs.createReadStream(filePath).pipe(res);
 }
 
+function summarizeDiff(prev, next) {
+  const parts = [];
+  if (prev.transactions.length !== next.transactions.length) {
+    const delta = next.transactions.length - prev.transactions.length;
+    parts.push(delta > 0 ? `+${delta} payment(s)` : `${delta} payment(s)`);
+  }
+  if (prev.expenses.length !== next.expenses.length) {
+    const delta = next.expenses.length - prev.expenses.length;
+    parts.push(delta > 0 ? `+${delta} expense(s)` : `${delta} expense(s)`);
+  }
+  if ((prev.personalExpenses?.length ?? 0) !== (next.personalExpenses?.length ?? 0)) {
+    const delta = (next.personalExpenses?.length ?? 0) - (prev.personalExpenses?.length ?? 0);
+    parts.push(delta > 0 ? `+${delta} personal expense(s)` : `${delta} personal expense(s)`);
+  }
+  const prevTxSum = prev.transactions.reduce((s, t) => s + Number(t.amount || 0), 0);
+  const nextTxSum = next.transactions.reduce((s, t) => s + Number(t.amount || 0), 0);
+  if (prevTxSum !== nextTxSum) {
+    parts.push(`Collections ₹${prevTxSum} → ₹${nextTxSum}`);
+  }
+  const prevExpSum = prev.expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+  const nextExpSum = next.expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+  if (prevExpSum !== nextExpSum) {
+    parts.push(`Expenses ₹${prevExpSum} → ₹${nextExpSum}`);
+  }
+  return parts.length > 0 ? parts.join(' • ') : 'Updated trip details or member names';
+}
+
 const PORT = Number(process.env.PORT || (process.env.API_ONLY ? 3001 : 3000));
 
 const server = http.createServer(async (req, res) => {
@@ -107,6 +137,10 @@ const server = http.createServer(async (req, res) => {
 
   if (urlPath === '/api/health' && req.method === 'GET') {
     return sendJson(res, 200, getHealthStats());
+  }
+
+  if (urlPath === '/api/audit' && req.method === 'GET') {
+    return sendJson(res, 200, { entries: getAuditLog(60) });
   }
 
   // Auth Endpoints
@@ -204,9 +238,14 @@ const server = http.createServer(async (req, res) => {
       if (!isValidState(body)) {
         return sendJson(res, 400, { error: 'Invalid trip state payload' });
       }
+      const prev = getFullState();
       const saved = saveFullState({
         ...body,
         lastEditedBy: session.label,
+      });
+      appendAuditEntry(session.label, 'UPDATE_STATE', summarizeDiff(prev, saved), {
+        txCount: saved.transactions.length,
+        expCount: saved.expenses.length,
       });
       return sendJson(res, 200, saved);
     } catch (err) {
@@ -229,6 +268,10 @@ const server = http.createServer(async (req, res) => {
       const saved = saveFullState({
         ...body,
         lastEditedBy: session.label,
+      });
+      appendAuditEntry(session.label, 'RESTORE_BACKUP', 'Restored trip data from JSON backup', {
+        txCount: saved.transactions.length,
+        expCount: saved.expenses.length,
       });
       return sendJson(res, 200, saved);
     } catch (err) {

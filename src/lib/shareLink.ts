@@ -1,3 +1,4 @@
+import { gunzipSync, gzipSync, strFromU8, strToU8 } from 'fflate';
 import type { TripState } from '../types';
 import { isValidTripState } from './storage';
 
@@ -21,37 +22,50 @@ function base64UrlToBytes(b64url: string): Uint8Array {
   return bytes;
 }
 
-async function compressString(text: string): Promise<string> {
-  const rawBytes = new TextEncoder().encode(text);
+export async function compressStateString(text: string): Promise<string> {
+  const rawBytes = strToU8(text);
   if (typeof CompressionStream !== 'undefined') {
     try {
       const cs = new CompressionStream('gzip');
       const writer = cs.writable.getWriter();
-      writer.write(rawBytes);
+      writer.write(rawBytes as unknown as BufferSource);
       writer.close();
       const buf = await new Response(cs.readable).arrayBuffer();
       return `gz.${bytesToBase64Url(new Uint8Array(buf))}`;
     } catch {
-      // Fallback to raw base64url
+      // Fall back to fflate
     }
   }
-  return `raw.${bytesToBase64Url(rawBytes)}`;
+  try {
+    const compressed = gzipSync(rawBytes);
+    return `gz.${bytesToBase64Url(compressed)}`;
+  } catch {
+    return `raw.${bytesToBase64Url(rawBytes)}`;
+  }
 }
 
-async function decompressString(encoded: string): Promise<string | null> {
+export async function decompressStateString(encoded: string): Promise<string | null> {
   try {
-    if (encoded.startsWith('gz.') && typeof DecompressionStream !== 'undefined') {
+    if (encoded.startsWith('gz.')) {
       const bytes = base64UrlToBytes(encoded.slice(3));
-      const ds = new DecompressionStream('gzip');
-      const writer = ds.writable.getWriter();
-      writer.write(bytes as unknown as BufferSource);
-      writer.close();
-      const buf = await new Response(ds.readable).arrayBuffer();
-      return new TextDecoder().decode(buf);
+      if (typeof DecompressionStream !== 'undefined') {
+        try {
+          const ds = new DecompressionStream('gzip');
+          const writer = ds.writable.getWriter();
+          writer.write(bytes as unknown as BufferSource);
+          writer.close();
+          const buf = await new Response(ds.readable).arrayBuffer();
+          return new TextDecoder().decode(buf);
+        } catch {
+          // Fall back to fflate below
+        }
+      }
+      const inflated = gunzipSync(bytes);
+      return strFromU8(inflated);
     }
     if (encoded.startsWith('raw.')) {
       const bytes = base64UrlToBytes(encoded.slice(4));
-      return new TextDecoder().decode(bytes);
+      return strFromU8(bytes);
     }
   } catch {
     return null;
@@ -60,29 +74,58 @@ async function decompressString(encoded: string): Promise<string | null> {
 }
 
 export async function buildShareUrl(state: TripState): Promise<string> {
-  const payload = await compressString(JSON.stringify(state));
+  const payload = await compressStateString(JSON.stringify(state));
   const url = new URL(window.location.href);
   url.hash = `trip=${payload}`;
   return url.toString();
 }
 
-export async function readStateFromUrlHash(): Promise<TripState | null> {
+export interface ShareLinkResult {
+  state: TripState | null;
+  hadHash: boolean;
+  error?: string;
+}
+
+export async function readStateFromUrlHash(): Promise<ShareLinkResult> {
   try {
     const hash = window.location.hash;
-    if (!hash || !hash.includes('trip=')) return null;
+    if (!hash || !hash.includes('trip=')) {
+      return { state: null, hadHash: false };
+    }
     const match = hash.match(/trip=([^&]+)/);
-    if (!match) return null;
-    const json = await decompressString(decodeURIComponent(match[1]));
-    if (!json) return null;
-    const parsed = JSON.parse(json);
-    if (!isValidTripState(parsed)) return null;
+    if (!match || !match[1]) {
+      return { state: null, hadHash: true, error: 'Share link is empty.' };
+    }
+    const json = await decompressStateString(decodeURIComponent(match[1]));
+    if (!json) {
+      return {
+        state: null,
+        hadHash: true,
+        error: 'Share link could not be decoded (possibly truncated when copied).',
+      };
+    }
+    const parsed: unknown = JSON.parse(json);
+    if (!isValidTripState(parsed)) {
+      return {
+        state: null,
+        hadHash: true,
+        error: 'Share link contains invalid trip data.',
+      };
+    }
     return {
-      ...parsed,
-      personalExpenses: Array.isArray(parsed.personalExpenses)
-        ? parsed.personalExpenses
-        : [],
+      state: {
+        ...parsed,
+        personalExpenses: Array.isArray(parsed.personalExpenses)
+          ? parsed.personalExpenses
+          : [],
+      },
+      hadHash: true,
     };
   } catch {
-    return null;
+    return {
+      state: null,
+      hadHash: true,
+      error: 'Share link is corrupted or incomplete.',
+    };
   }
 }
