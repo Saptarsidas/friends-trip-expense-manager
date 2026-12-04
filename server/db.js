@@ -2,15 +2,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { loadLocalEnv } from './auth.js';
+
+loadLocalEnv();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DATA_DIR = path.join(ROOT_DIR, 'data');
-export const DB_PATH = path.join(DATA_DIR, 'trip.sqlite3');
+export const DB_PATH = process.env.DB_PATH
+  ? path.resolve(ROOT_DIR, process.env.DB_PATH)
+  : path.join(DATA_DIR, 'trip.sqlite3');
 const LEGACY_DB_PATH = path.join(DATA_DIR, 'trip.db');
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 export const db = new DatabaseSync(DB_PATH);
 

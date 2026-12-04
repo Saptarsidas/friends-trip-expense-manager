@@ -7,31 +7,33 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-// Load local .env file if present without overriding existing environment variables
+// Load .env file if present (local .env or Render Secret File /etc/secrets/.env) without overriding env vars
 export function loadLocalEnv() {
-  const envPath = path.join(ROOT_DIR, '.env');
-  if (!fs.existsSync(envPath)) return;
-  try {
-    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
-    for (const raw of lines) {
-      const line = raw.trim();
-      if (!line || line.startsWith('#')) continue;
-      const eq = line.indexOf('=');
-      if (eq <= 0) continue;
-      const key = line.slice(0, eq).trim();
-      let val = line.slice(eq + 1).trim();
-      if (
-        (val.startsWith('"') && val.endsWith('"')) ||
-        (val.startsWith("'") && val.endsWith("'"))
-      ) {
-        val = val.slice(1, -1);
+  const candidates = [path.join(ROOT_DIR, '.env'), '/etc/secrets/.env'];
+  for (const envPath of candidates) {
+    if (!fs.existsSync(envPath)) continue;
+    try {
+      const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line || line.startsWith('#')) continue;
+        const eq = line.indexOf('=');
+        if (eq <= 0) continue;
+        const key = line.slice(0, eq).trim();
+        let val = line.slice(eq + 1).trim();
+        if (
+          (val.startsWith('"') && val.endsWith('"')) ||
+          (val.startsWith("'") && val.endsWith("'"))
+        ) {
+          val = val.slice(1, -1);
+        }
+        if (!(key in process.env)) {
+          process.env[key] = val;
+        }
       }
-      if (!(key in process.env)) {
-        process.env[key] = val;
-      }
+    } catch {
+      // Ignore malformed .env
     }
-  } catch {
-    // Ignore malformed .env
   }
 }
 
